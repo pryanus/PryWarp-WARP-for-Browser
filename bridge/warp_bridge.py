@@ -16,6 +16,7 @@ import datetime
 import json
 import os
 import re
+import secrets
 import signal
 import socket
 import ssl
@@ -25,6 +26,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -46,16 +48,18 @@ WARP_CONFIG = BRIDGE_DIR / "config.json"
 SETTINGS_FILE = BRIDGE_DIR / "bridge_settings.json"
 LOG_FILE = BRIDGE_DIR / "bridge.log"
 
-BRIDGE_VERSION = "2.0.1"
+BRIDGE_VERSION = "2.1.0"
 
-# Verified high-speed Cloudflare WARP AmneziaWG (+i1) endpoints across diverse subnets & ports
+# Verified high-speed Cloudflare WARP AmneziaWG (+i1) endpoints across 5 subnets & 5 non-2408 UDP ports
 AWG_ENDPOINTS: Tuple[Tuple[str, int], ...] = (
-    ("162.159.192.1", 2408),
-    ("188.114.96.1", 2408),
-    ("188.114.97.1", 894),
-    ("162.159.192.8", 500),
-    ("188.114.96.3", 4500),
+    ("162.159.195.2", 500),
+    ("162.159.192.1", 894),
+    ("188.114.98.224", 939),
+    ("188.114.97.170", 854),
     ("188.114.99.224", 1002),
+    ("162.159.195.15", 894),
+    ("162.159.192.8", 500),
+    ("188.114.97.1", 894),
 )
 
 # Official Cloudflare WARP MASQUE endpoints for usque fallback
@@ -71,9 +75,13 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "api_host": "127.0.0.1",
     "api_port": 10881,
     "transport_mode": "auto",  # "auto" (strict AmneziaWG priority -> HTTP/2 only on full outage) | "awg" | "http2" | "quic"
-    "probe_interval_sec": 45,
+    "probe_interval_sec": 30,
     "failover_threshold": 5,
     "recovery_retry_sec": 180,
+    "slow_youtube_ms": 2200,
+    "slow_streak_threshold": 2,
+    "auto_rotate_cooldown_sec": 300,
+    "quarantine_sec": 600,
     "mtu": 1280,
     "dns_servers": ["1.1.1.1", "1.0.0.1"],
 }
@@ -133,6 +141,12 @@ def load_settings() -> Dict[str, Any]:
             data["recovery_retry_sec"] = 180
     except Exception:
         data["recovery_retry_sec"] = 180
+    # Gently migrate legacy v2.0 default probe interval (45s -> 30s) for faster auto-healing
+    try:
+        if int(data.get("probe_interval_sec", 30)) == 45 and not data.get("probe_interval_custom"):
+            data["probe_interval_sec"] = 30
+    except Exception:
+        data["probe_interval_sec"] = 30
     return data
 
 
@@ -423,6 +437,12 @@ def load_or_create_awg_account(base_socks_port: int = 10880) -> Optional[Dict[st
     return register_warp_awg_account(base_socks_port=base_socks_port)
 
 
+def _pick_free_local_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
 def write_mihomo_runtime_yaml(
     account: Dict[str, Any],
     socks_host: str,
@@ -430,9 +450,17 @@ def write_mihomo_runtime_yaml(
     mtu: int,
     dns_servers: List[str],
     endpoint_offset: int = 0,
-) -> Path:
+    excluded_endpoints: Optional[set] = None,
+    ctrl_port: Optional[int] = None,
+    ctrl_secret: str = "",
+) -> Tuple[Path, List[Tuple[str, int]]]:
     n = len(AWG_ENDPOINTS)
     ordered = [AWG_ENDPOINTS[(endpoint_offset + i) % n] for i in range(n)]
+    excluded = excluded_endpoints or set()
+    active_pool = [(srv, port) for (srv, port) in ordered if f"{srv}:{port}" not in excluded]
+    if len(active_pool) < 2:
+        active_pool = ordered
+
     reserved = account.get("reserved") or [0, 0, 0]
     dns_yaml = ", ".join(str(d) for d in dns_servers)
     ip4 = str(account["ip4"]).split("/")[0]
@@ -441,8 +469,8 @@ def write_mihomo_runtime_yaml(
 
     proxies_blocks: List[str] = []
     proxy_names: List[str] = []
-    for idx, (srv, port) in enumerate(ordered):
-        pname = f"WARP-{idx + 1}"
+    for srv, port in active_pool:
+        pname = f"WARP-{srv}:{port}"
         proxy_names.append(pname)
         proxies_blocks.append(
             f'  - name: "{pname}"\n'
@@ -472,10 +500,17 @@ def write_mihomo_runtime_yaml(
             f'      i1: "<b 0xc700000001><r 8><b 0x00000000>"\n'
         )
 
-    names_block = "\n".join(f"      - {p}" for p in proxy_names)
+    names_block = "\n".join(f'      - "{p}"' for p in proxy_names)
+    ctrl_lines = ""
+    if ctrl_port:
+        ctrl_lines = (
+            f"external-controller: 127.0.0.1:{ctrl_port}\n"
+            f'secret: "{ctrl_secret}"\n'
+        )
     yaml_text = (
         f"mixed-port: {socks_port}\n"
         f"bind-address: {socks_host}\n"
+        f"{ctrl_lines}"
         f"allow-lan: false\n"
         f"mode: global\n"
         f"log-level: warning\n"
@@ -487,11 +522,12 @@ def write_mihomo_runtime_yaml(
         f"proxy-groups:\n"
         f"  - name: GLOBAL\n"
         f"    type: url-test\n"
-        f'    url: "https://www.cloudflare.com/cdn-cgi/trace"\n'
-        f"    interval: 90\n"
-        f"    timeout: 3000\n"
+        f"    url: \"https://www.youtube.com/generate_204\"\n"
+        f"    expected-status: 204\n"
+        f"    interval: 60\n"
+        f"    timeout: 5000\n"
         f"    max-failed-times: 1\n"
-        f"    tolerance: 80\n"
+        f"    tolerance: 150\n"
         f"    lazy: false\n"
         f"    proxies:\n"
         f"{names_block}\n"
@@ -500,7 +536,7 @@ def write_mihomo_runtime_yaml(
     tmp = MIHOMO_RUNTIME_YAML.with_suffix(".yaml.tmp")
     tmp.write_text(yaml_text, encoding="utf-8")
     tmp.replace(MIHOMO_RUNTIME_YAML)
-    return MIHOMO_RUNTIME_YAML
+    return MIHOMO_RUNTIME_YAML, active_pool
 
 
 # ---------------------------------------------------------------------------
@@ -726,9 +762,60 @@ class WarpSupervisor:
         self.cold_warmup_misses: int = 0
         self.fallback_since: Optional[float] = None
         self.recovery_backoff_mult: int = 1
+        self.slow_youtube_streak: int = 0
+        self.last_auto_rotate_at: float = 0.0
+        self.auto_rotations: int = 0
+        self.mihomo_ctrl_port: Optional[int] = None
+        self.mihomo_ctrl_secret: str = ""
+        self.active_awg_endpoint: str = f"{AWG_ENDPOINTS[0][0]}:{AWG_ENDPOINTS[0][1]}"
+        self.quarantined_endpoints: Dict[str, float] = {}
         self.masque_connected_event = threading.Event()
         self.socks_listening_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
+
+    def _prune_quarantine_locked(self, now: Optional[float] = None) -> set:
+        ts = now if now is not None else time.time()
+        expired = [ep for ep, until in self.quarantined_endpoints.items() if until <= ts]
+        for ep in expired:
+            del self.quarantined_endpoints[ep]
+        # Guarantee at least 2 active endpoints remain in pool
+        if len(AWG_ENDPOINTS) - len(self.quarantined_endpoints) < 2 and self.quarantined_endpoints:
+            # Keep only the most recently quarantined endpoint so we still move away from it
+            latest_ep = max(self.quarantined_endpoints.items(), key=lambda kv: kv[1])[0]
+            latest_until = self.quarantined_endpoints[latest_ep]
+            self.quarantined_endpoints = {latest_ep: latest_until} if len(AWG_ENDPOINTS) >= 3 else {}
+        return set(self.quarantined_endpoints.keys())
+
+    def _query_mihomo_active_endpoint(self) -> Optional[str]:
+        with self.lock:
+            port = self.mihomo_ctrl_port
+            secret = self.mihomo_ctrl_secret
+            if self.active_engine != "mihomo" or not port:
+                return None
+        try:
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/proxies/GLOBAL",
+                headers={"Authorization": f"Bearer {secret}"},
+            )
+            with urllib.request.urlopen(req, timeout=1.2) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            now_name = str(data.get("now") or "")
+            if now_name.startswith("WARP-"):
+                return now_name[5:]
+        except Exception:
+            pass
+        return None
+
+    def _quarantine_current_awg_locked(self, now: float, reason: str) -> str:
+        bad_ep = self.active_awg_endpoint or f"{AWG_ENDPOINTS[self.awg_endpoint_idx % len(AWG_ENDPOINTS)][0]}:{AWG_ENDPOINTS[self.awg_endpoint_idx % len(AWG_ENDPOINTS)][1]}"
+        q_sec = max(120, int(self.settings.get("quarantine_sec", 600)))
+        self.quarantined_endpoints[bad_ep] = now + q_sec
+        self._prune_quarantine_locked(now)
+        self.awg_endpoint_idx = (self.awg_endpoint_idx + 1) % len(AWG_ENDPOINTS)
+        log_line(
+            f"Quarantined {bad_ep} for {q_sec}s ({reason}; active_quarantine={len(self.quarantined_endpoints)}/{len(AWG_ENDPOINTS)})"
+        )
+        return bad_ep
 
     def _resolve_initial_transport(self, mode: str) -> str:
         if mode == "awg":
@@ -869,23 +956,34 @@ class WarpSupervisor:
                 self.last_error = "Не удалось получить анонимный ключ WARP"
                 return False
 
-            cfg_path = write_mihomo_runtime_yaml(
+            excluded = self._prune_quarantine_locked()
+            ctrl_port = _pick_free_local_port()
+            ctrl_secret = secrets.token_hex(16)
+            cfg_path, active_pool = write_mihomo_runtime_yaml(
                 account=account,
                 socks_host=socks_host,
                 socks_port=socks_port,
                 mtu=mtu,
                 dns_servers=dns_list,
                 endpoint_offset=self.awg_endpoint_idx,
+                excluded_endpoints=excluded,
+                ctrl_port=ctrl_port,
+                ctrl_secret=ctrl_secret,
             )
-            primary_ep = AWG_ENDPOINTS[self.awg_endpoint_idx % len(AWG_ENDPOINTS)]
+            self.mihomo_ctrl_port = ctrl_port
+            self.mihomo_ctrl_secret = ctrl_secret
+            primary_ep = active_pool[0]
+            self.active_awg_endpoint = f"{primary_ep[0]}:{primary_ep[1]}"
             cmd = [str(MIHOMO_EXE), "-d", str(BRIDGE_DIR), "-f", str(cfg_path)]
             tag = "mihomo"
             engine = "mihomo"
             log_line(
-                f"Starting mihomo AmneziaWG (+i1, primary={primary_ep[0]}:{primary_ep[1]}, pool={len(AWG_ENDPOINTS)}, mtu={mtu}) "
+                f"Starting mihomo AmneziaWG (+i1, primary={primary_ep[0]}:{primary_ep[1]}, pool={len(active_pool)}/{len(AWG_ENDPOINTS)}, mtu={mtu}) "
                 f"on {socks_host}:{socks_port}"
             )
         else:
+            self.mihomo_ctrl_port = None
+            self.mihomo_ctrl_secret = ""
             if not self._ensure_usque_registered():
                 return False
             endpoint_ip = PREFERRED_MASQUE_ENDPOINTS[self.masque_endpoint_idx % len(PREFERRED_MASQUE_ENDPOINTS)]
@@ -953,6 +1051,7 @@ class WarpSupervisor:
             self.latency_ms = None
             self.youtube_ms = None
             self.youtube_ok = False
+            self.slow_youtube_streak = 0
             self.last_error = ""
             return True
         except Exception as exc:
@@ -996,15 +1095,18 @@ class WarpSupervisor:
             self.run_probe()
 
     def reconnect(self, force_transport: Optional[str] = None, wait: bool = False) -> Dict[str, Any]:
+        live_ep = self._query_mihomo_active_endpoint()
         with self.lock:
+            if live_ep:
+                self.active_awg_endpoint = live_ep
             if force_transport in VALID_TRANSPORTS:
                 target = force_transport
             else:
                 mode = self.settings.get("transport_mode", "auto")
                 target = self._resolve_initial_transport(mode)
-                # Manual Reset rotates primary endpoint in the pool for a fresh route
+                # Manual Reset quarantines the current active endpoint so mihomo switches to a fresh one
                 if target == "awg":
-                    self.awg_endpoint_idx = (self.awg_endpoint_idx + 1) % len(AWG_ENDPOINTS)
+                    self._quarantine_current_awg_locked(time.time(), "manual reset")
                 elif target == "quic":
                     self.masque_endpoint_idx = (self.masque_endpoint_idx + 1) % len(PREFERRED_MASQUE_ENDPOINTS)
             self.restarts += 1
@@ -1055,11 +1157,14 @@ class WarpSupervisor:
 
         probe_timeout = 10.0 if cold else 6.5
         ok, info = socks5_cloudflare_and_youtube_probe(socks_host, socks_port, timeout=probe_timeout)
+        live_awg_ep = self._query_mihomo_active_endpoint()
         now = time.time()
         with self.lock:
             if self.proc_gen != gen or self.stop_event.is_set():
                 return False
             self.last_probe_at = now
+            if live_awg_ep:
+                self.active_awg_endpoint = live_awg_ep
             if ok:
                 self.state = "online"
                 self.warp_status = info.get("warp", "on")
@@ -1075,6 +1180,16 @@ class WarpSupervisor:
                 if self.active_transport == "awg":
                     self.fallback_since = None
                     self.recovery_backoff_mult = 1
+                slow_limit = max(800, int(self.settings.get("slow_youtube_ms", 2200)))
+                if cold:
+                    self.slow_youtube_streak = 0
+                elif isinstance(self.youtube_ms, int) and self.youtube_ms > slow_limit:
+                    self.slow_youtube_streak += 1
+                    log_line(
+                        f"YouTube latency degraded ({self.youtube_ms}ms > {slow_limit}ms, streak={self.slow_youtube_streak})"
+                    )
+                else:
+                    self.slow_youtube_streak = 0
                 return True
             else:
                 # Give AmneziaWG url-test up to 2 warm-up passes (~25s) before ever counting failures
@@ -1112,7 +1227,7 @@ class WarpSupervisor:
 
                 with self.lock:
                     proc_dead = self.proc is None or self.proc.poll() is not None
-                    probe_interval = max(10, int(self.settings.get("probe_interval_sec", 45)))
+                    probe_interval = max(10, int(self.settings.get("probe_interval_sec", 30)))
                     failover_threshold = max(3, int(self.settings.get("failover_threshold", 5)))
                     recovery_retry = max(60, int(self.settings.get("recovery_retry_sec", 180)))
                     mode = self.settings.get("transport_mode", "auto")
@@ -1149,11 +1264,38 @@ class WarpSupervisor:
                 need_probe = woke_from_sleep or (now - self.last_probe_at >= probe_interval) or (self.state != "online")
                 if need_probe:
                     ok = self.run_probe()
+                    if ok:
+                        need_slow_rotate = False
+                        with self.lock:
+                            slow_thr = max(2, int(self.settings.get("slow_streak_threshold", 2)))
+                            cooldown = max(60, int(self.settings.get("auto_rotate_cooldown_sec", 300)))
+                            if (
+                                self.slow_youtube_streak >= slow_thr
+                                and (now - self.last_auto_rotate_at) >= cooldown
+                            ):
+                                if self.active_transport == "awg":
+                                    self._quarantine_current_awg_locked(now, f"YouTube slow {self.youtube_ms}ms")
+                                elif self.active_transport == "quic":
+                                    self.masque_endpoint_idx = (self.masque_endpoint_idx + 1) % len(
+                                        PREFERRED_MASQUE_ENDPOINTS
+                                    )
+                                self.slow_youtube_streak = 0
+                                self.last_auto_rotate_at = now
+                                self.auto_rotations += 1
+                                self.restarts += 1
+                                log_line(
+                                    f"Auto-reset #{self.auto_rotations}: YouTube slow ({self.youtube_ms}ms) — rotating endpoint automatically"
+                                )
+                                self._start_proc_locked(self.active_transport)
+                                need_slow_rotate = True
+                        if need_slow_rotate:
+                            self._wait_ready_before_probe()
+                            continue
                     if not ok:
                         need_wait_ready = False
                         with self.lock:
                             failures = self.consecutive_failures
-                            # Strict priority to AmneziaWG: rotate & restart AmneziaWG on failure #2 and #4;
+                            # Strict priority to AmneziaWG: quarantine & rotate AmneziaWG on failure #2 and #4;
                             # only fall back to HTTP/2 on full sustained outage (>= failover_threshold, default 5).
                             if (
                                 mode == "auto"
@@ -1161,10 +1303,10 @@ class WarpSupervisor:
                                 and failures in (2, 4)
                                 and failures < failover_threshold
                             ):
-                                self.awg_endpoint_idx = (self.awg_endpoint_idx + 1) % len(AWG_ENDPOINTS)
+                                self._quarantine_current_awg_locked(now, f"probe failure {failures}/{failover_threshold}")
                                 self.restarts += 1
                                 log_line(
-                                    f"AmneziaWG soft-retry ({failures}/{failover_threshold}): rotating endpoint before any HTTP/2 fallback"
+                                    f"AmneziaWG soft-retry ({failures}/{failover_threshold}): rotating away from failed endpoint before any HTTP/2 fallback"
                                 )
                                 self._start_proc_locked("awg")
                                 need_wait_ready = True
@@ -1206,9 +1348,9 @@ class WarpSupervisor:
 
     def get_status(self) -> Dict[str, Any]:
         with self.lock:
+            self._prune_quarantine_locked()
             if self.active_transport == "awg":
-                ep_host, ep_port = AWG_ENDPOINTS[self.awg_endpoint_idx % len(AWG_ENDPOINTS)]
-                ep_str = f"{ep_host}:{ep_port}"
+                ep_str = self.active_awg_endpoint or f"{AWG_ENDPOINTS[self.awg_endpoint_idx % len(AWG_ENDPOINTS)][0]}:{AWG_ENDPOINTS[self.awg_endpoint_idx % len(AWG_ENDPOINTS)][1]}"
             elif self.active_transport == "http2":
                 ep_str = f"{HTTP2_ENDPOINT}:443"
             else:
@@ -1237,6 +1379,9 @@ class WarpSupervisor:
                 "api_port": int(self.settings["api_port"]),
                 "uptime_sec": int(time.time() - self.started_at),
                 "restarts": self.restarts,
+                "auto_rotations": self.auto_rotations,
+                "slow_youtube_streak": self.slow_youtube_streak,
+                "quarantined_count": len(self.quarantined_endpoints),
                 "engine_pid": pid,
                 "usque_pid": pid,
                 "last_error": self.last_error,

@@ -157,6 +157,11 @@ switch ($Action) {
             Remove-ItemProperty -Path $RunRegPath -Name $LegacyRegName -Force
         }
         if (Test-Path $LegacyLnk) { Remove-Item $LegacyLnk -Force }
+        $existing = Get-BridgeStatus
+        if ($existing -and ($existing.install_dir -ne $BridgeDir -or $existing.bridge_version -ne "2.1.0")) {
+            Write-Host "[PryWarp Bridge] Обнаружена предыдущая версия моста — обновляю на месте..." -ForegroundColor Cyan
+            Stop-Bridge
+        }
         Write-Host "[PryWarp Bridge] Автозапуск с Windows включён (без окон и трея)." -ForegroundColor Green
         $ok = Start-Bridge
         if (-not $ok) { Read-Host "Нажми Enter чтобы закрыть"; exit 1 }
