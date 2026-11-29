@@ -386,7 +386,7 @@ async function pollBridgeStatus(options = {}) {
       const syncRes = await sendBg({
         type: 'SYNC_BRIDGE_PROXY',
         reachable: ready,
-        force: ready || forceSync,
+        force: justCameOnline || forceSync,
       });
       if (syncRes?.proxyControl) {
         proxyConflict = Boolean(syncRes.proxyControl.conflict);
