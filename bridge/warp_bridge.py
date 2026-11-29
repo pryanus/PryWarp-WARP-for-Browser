@@ -48,7 +48,7 @@ WARP_CONFIG = BRIDGE_DIR / "config.json"
 SETTINGS_FILE = BRIDGE_DIR / "bridge_settings.json"
 LOG_FILE = BRIDGE_DIR / "bridge.log"
 
-BRIDGE_VERSION = "2.1.0"
+BRIDGE_VERSION = "2.2.0"
 
 # Verified high-speed Cloudflare WARP AmneziaWG (+i1) endpoints across 5 subnets & 5 non-2408 UDP ports
 AWG_ENDPOINTS: Tuple[Tuple[str, int], ...] = (
@@ -70,17 +70,18 @@ VALID_MODES = ("auto", "awg", "http2", "quic")
 VALID_TRANSPORTS = ("awg", "http2", "quic")
 
 DEFAULT_SETTINGS: Dict[str, Any] = {
+    "settings_schema": 2,
     "socks_host": "127.0.0.1",
     "socks_port": 10880,
     "api_host": "127.0.0.1",
     "api_port": 10881,
     "transport_mode": "auto",  # "auto" (strict AmneziaWG priority -> HTTP/2 only on full outage) | "awg" | "http2" | "quic"
-    "probe_interval_sec": 30,
-    "failover_threshold": 5,
-    "recovery_retry_sec": 180,
-    "slow_youtube_ms": 2200,
-    "slow_streak_threshold": 2,
-    "auto_rotate_cooldown_sec": 300,
+    "probe_interval_sec": 60,
+    "failover_threshold": 6,
+    "recovery_retry_sec": 300,
+    "slow_youtube_ms": 5500,
+    "slow_streak_threshold": 4,
+    "auto_rotate_cooldown_sec": 900,
     "quarantine_sec": 600,
     "mtu": 1280,
     "dns_servers": ["1.1.1.1", "1.0.0.1"],
@@ -110,10 +111,15 @@ def log_line(msg: str) -> None:
 
 def load_settings() -> Dict[str, Any]:
     data = dict(DEFAULT_SETTINGS)
+    loaded_schema = DEFAULT_SETTINGS["settings_schema"]
     if SETTINGS_FILE.exists():
         try:
             loaded = json.loads(SETTINGS_FILE.read_text(encoding="utf-8-sig"))
             if isinstance(loaded, dict):
+                try:
+                    loaded_schema = int(loaded.get("settings_schema", 0))
+                except Exception:
+                    loaded_schema = 0
                 data.update(loaded)
         except Exception as exc:
             log_line(f"Settings load warning: {exc}")
@@ -130,23 +136,25 @@ def load_settings() -> Dict[str, Any]:
         data["mtu"] = max(1280, min(1420, mtu))
     except Exception:
         data["mtu"] = 1280
-    # Ensure legacy v1.0.x configs (failover_threshold=2) don't prematurely drop AmneziaWG
+    # One-time smooth migration from v2.0/v2.1 aggressive defaults -> v2.2 steady non-intrusive profile
+    if loaded_schema < 2:
+        data["probe_interval_sec"] = DEFAULT_SETTINGS["probe_interval_sec"]
+        data["failover_threshold"] = DEFAULT_SETTINGS["failover_threshold"]
+        data["recovery_retry_sec"] = DEFAULT_SETTINGS["recovery_retry_sec"]
+        data["slow_youtube_ms"] = DEFAULT_SETTINGS["slow_youtube_ms"]
+        data["slow_streak_threshold"] = DEFAULT_SETTINGS["slow_streak_threshold"]
+        data["auto_rotate_cooldown_sec"] = DEFAULT_SETTINGS["auto_rotate_cooldown_sec"]
+        data["settings_schema"] = 2
     try:
-        if int(data.get("failover_threshold", 5)) < 5:
-            data["failover_threshold"] = 5
+        if int(data.get("failover_threshold", 6)) < 5:
+            data["failover_threshold"] = 6
     except Exception:
-        data["failover_threshold"] = 5
+        data["failover_threshold"] = 6
     try:
-        if int(data.get("recovery_retry_sec", 180)) > 300:
-            data["recovery_retry_sec"] = 180
+        if int(data.get("recovery_retry_sec", 300)) < 120:
+            data["recovery_retry_sec"] = 300
     except Exception:
-        data["recovery_retry_sec"] = 180
-    # Gently migrate legacy v2.0 default probe interval (45s -> 30s) for faster auto-healing
-    try:
-        if int(data.get("probe_interval_sec", 30)) == 45 and not data.get("probe_interval_custom"):
-            data["probe_interval_sec"] = 30
-    except Exception:
-        data["probe_interval_sec"] = 30
+        data["recovery_retry_sec"] = 300
     return data
 
 
@@ -524,10 +532,10 @@ def write_mihomo_runtime_yaml(
         f"    type: url-test\n"
         f"    url: \"https://www.youtube.com/generate_204\"\n"
         f"    expected-status: 204\n"
-        f"    interval: 60\n"
-        f"    timeout: 5000\n"
-        f"    max-failed-times: 1\n"
-        f"    tolerance: 150\n"
+        f"    interval: 180\n"
+        f"    timeout: 6000\n"
+        f"    max-failed-times: 2\n"
+        f"    tolerance: 350\n"
         f"    lazy: false\n"
         f"    proxies:\n"
         f"{names_block}\n"
@@ -1155,7 +1163,7 @@ class WarpSupervisor:
                 self.last_error = f"Процесс {self.active_engine} остановился, перезапуск..."
             return False
 
-        probe_timeout = 10.0 if cold else 6.5
+        probe_timeout = 12.0 if cold else 10.0
         ok, info = socks5_cloudflare_and_youtube_probe(socks_host, socks_port, timeout=probe_timeout)
         live_awg_ep = self._query_mihomo_active_endpoint()
         now = time.time()
@@ -1180,13 +1188,13 @@ class WarpSupervisor:
                 if self.active_transport == "awg":
                     self.fallback_since = None
                     self.recovery_backoff_mult = 1
-                slow_limit = max(800, int(self.settings.get("slow_youtube_ms", 2200)))
+                slow_limit = max(2000, int(self.settings.get("slow_youtube_ms", 5500)))
                 if cold:
                     self.slow_youtube_streak = 0
                 elif isinstance(self.youtube_ms, int) and self.youtube_ms > slow_limit:
                     self.slow_youtube_streak += 1
                     log_line(
-                        f"YouTube latency degraded ({self.youtube_ms}ms > {slow_limit}ms, streak={self.slow_youtube_streak})"
+                        f"YouTube latency severely degraded ({self.youtube_ms}ms > {slow_limit}ms, streak={self.slow_youtube_streak})"
                     )
                 else:
                     self.slow_youtube_streak = 0
@@ -1205,13 +1213,19 @@ class WarpSupervisor:
 
                 self.cold_start_pending = False
                 self.consecutive_failures += 1
-                self.warp_status = info.get("warp", "off")
-                self.youtube_ok = False
                 self.last_error = info.get("error", "Таймаут проверки туннеля")
-                self.state = "reconnecting"
-                log_line(
-                    f"Probe failed ({self.consecutive_failures}) on {self.active_transport}: {self.last_error}"
-                )
+                # Keep state steady on a single transient probe miss so live video streams aren't disturbed
+                if self.consecutive_failures == 1 and self.state == "online":
+                    log_line(
+                        f"Transient probe miss (1) on {self.active_transport} — keeping connection steady: {self.last_error}"
+                    )
+                else:
+                    self.warp_status = info.get("warp", "off")
+                    self.youtube_ok = False
+                    self.state = "reconnecting"
+                    log_line(
+                        f"Probe failed ({self.consecutive_failures}) on {self.active_transport}: {self.last_error}"
+                    )
                 return False
 
     def _watchdog_loop(self) -> None:
@@ -1227,10 +1241,11 @@ class WarpSupervisor:
 
                 with self.lock:
                     proc_dead = self.proc is None or self.proc.poll() is not None
-                    probe_interval = max(10, int(self.settings.get("probe_interval_sec", 30)))
-                    failover_threshold = max(3, int(self.settings.get("failover_threshold", 5)))
-                    recovery_retry = max(60, int(self.settings.get("recovery_retry_sec", 180)))
+                    probe_interval = max(15, int(self.settings.get("probe_interval_sec", 60)))
+                    failover_threshold = max(4, int(self.settings.get("failover_threshold", 6)))
+                    recovery_retry = max(60, int(self.settings.get("recovery_retry_sec", 300)))
                     mode = self.settings.get("transport_mode", "auto")
+                    has_failures = self.consecutive_failures > 0
 
                 if proc_dead:
                     log_line(f"Watchdog detected {self.active_engine} exit — restarting...")
@@ -1253,6 +1268,7 @@ class WarpSupervisor:
                         should_recover = True
                         self.restarts += 1
                         self.consecutive_failures = 0
+                        self.quarantined_endpoints.clear()
                         self.fallback_since = now
                         self.recovery_backoff_mult = min(3, self.recovery_backoff_mult + 1)
                         log_line(f"Auto-recovery: retrying primary transport {self.active_transport} -> awg")
@@ -1261,20 +1277,22 @@ class WarpSupervisor:
                     self._wait_ready_before_probe()
                     continue
 
-                need_probe = woke_from_sleep or (now - self.last_probe_at >= probe_interval) or (self.state != "online")
+                # Calm retry spacing: 10s between retries on error, full probe_interval when healthy
+                effective_interval = 10.0 if (has_failures or self.state != "online") else float(probe_interval)
+                need_probe = woke_from_sleep or (self.last_probe_at == 0.0) or ((now - self.last_probe_at) >= effective_interval)
                 if need_probe:
                     ok = self.run_probe()
                     if ok:
                         need_slow_rotate = False
                         with self.lock:
-                            slow_thr = max(2, int(self.settings.get("slow_streak_threshold", 2)))
-                            cooldown = max(60, int(self.settings.get("auto_rotate_cooldown_sec", 300)))
+                            slow_thr = max(2, int(self.settings.get("slow_streak_threshold", 4)))
+                            cooldown = max(60, int(self.settings.get("auto_rotate_cooldown_sec", 900)))
                             if (
                                 self.slow_youtube_streak >= slow_thr
                                 and (now - self.last_auto_rotate_at) >= cooldown
                             ):
                                 if self.active_transport == "awg":
-                                    self._quarantine_current_awg_locked(now, f"YouTube slow {self.youtube_ms}ms")
+                                    self._quarantine_current_awg_locked(now, f"YouTube severely slow {self.youtube_ms}ms")
                                 elif self.active_transport == "quic":
                                     self.masque_endpoint_idx = (self.masque_endpoint_idx + 1) % len(
                                         PREFERRED_MASQUE_ENDPOINTS
@@ -1284,7 +1302,7 @@ class WarpSupervisor:
                                 self.auto_rotations += 1
                                 self.restarts += 1
                                 log_line(
-                                    f"Auto-reset #{self.auto_rotations}: YouTube slow ({self.youtube_ms}ms) — rotating endpoint automatically"
+                                    f"Auto-reset #{self.auto_rotations}: YouTube severely slow ({self.youtube_ms}ms) — rotating endpoint gently"
                                 )
                                 self._start_proc_locked(self.active_transport)
                                 need_slow_rotate = True
@@ -1295,18 +1313,18 @@ class WarpSupervisor:
                         need_wait_ready = False
                         with self.lock:
                             failures = self.consecutive_failures
-                            # Strict priority to AmneziaWG: quarantine & rotate AmneziaWG on failure #2 and #4;
-                            # only fall back to HTTP/2 on full sustained outage (>= failover_threshold, default 5).
+                            # Calm recovery: let 1-2 transient misses pass without killing live streams;
+                            # rotate AmneziaWG only on sustained failure (#3 and #5) before HTTP/2 fallback (#6).
                             if (
                                 mode == "auto"
                                 and self.active_transport == "awg"
-                                and failures in (2, 4)
+                                and failures in (3, 5)
                                 and failures < failover_threshold
                             ):
-                                self._quarantine_current_awg_locked(now, f"probe failure {failures}/{failover_threshold}")
+                                self._quarantine_current_awg_locked(now, f"sustained failure {failures}/{failover_threshold}")
                                 self.restarts += 1
                                 log_line(
-                                    f"AmneziaWG soft-retry ({failures}/{failover_threshold}): rotating away from failed endpoint before any HTTP/2 fallback"
+                                    f"AmneziaWG soft-retry ({failures}/{failover_threshold}): rotating away from unresponsive endpoint"
                                 )
                                 self._start_proc_locked("awg")
                                 need_wait_ready = True

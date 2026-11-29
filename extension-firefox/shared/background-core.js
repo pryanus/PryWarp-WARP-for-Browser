@@ -23,9 +23,10 @@ const BRIDGE_HEALTH_ALARM = 'warp-bridge-health-sync';
 
 let firefoxCachedState = null;
 let bridgeReachable = false;
+let bridgeProbeMisses = 0;
 let pacRevision = 1;
+let lastAppliedPacSig = '';
 let fastProbeTimer = null;
-const recentAutoReloads = new Map();
 
 function stopFastProbe() {
   if (fastProbeTimer !== null) {
@@ -63,7 +64,7 @@ async function probeLocalBridge(stateArg) {
   const port = Number(state?.apiPort) || 10881;
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 1800);
+    const timer = setTimeout(() => controller.abort(), 2500);
     const resp = await fetch(`http://127.0.0.1:${port}/api/status`, {
       cache: 'no-store',
       signal: controller.signal,
@@ -71,12 +72,25 @@ async function probeLocalBridge(stateArg) {
     clearTimeout(timer);
     if (!resp.ok) return { reachable: false, data: null };
     const data = await resp.json();
-    // Bridge HTTP API is up and usque is running/online
+    // Bridge HTTP API is up and engine is running/connecting/online
     const ready = Boolean(data && data.state && data.state !== 'offline' && data.state !== 'error');
     return { reachable: ready, data };
   } catch {
     return { reachable: false, data: null };
   }
+}
+
+function computePacSignature(state) {
+  const activeDomains = getActiveRules(state)
+    .map((r) => `${r.domain}:${r.includeSubdomains !== false ? 1 : 0}`)
+    .sort();
+  return JSON.stringify({
+    h: state.socksHost || '127.0.0.1',
+    p: Number(state.socksPort) || 10880,
+    all: Boolean(state.routeAllSites),
+    yt: Boolean(state.youtubeEnabled),
+    d: activeDomains,
+  });
 }
 
 const iconImageDataCache = { on: null, off: null };
@@ -170,6 +184,7 @@ export async function applyProxySettings(stateArg, options = {}) {
   // Keep browser DIRECT whenever disabled, no targets, or local bridge is offline.
   // This guarantees Chrome never hits ECONNREFUSED and never triggers its 5-minute BadProxy ban.
   if (!state.enabled || !hasTargets || !bridgeReachable) {
+    lastAppliedPacSig = '';
     await extApi.proxy.settings.clear({ scope: 'regular' });
     if (state.enabled && hasTargets && !bridgeReachable) {
       ensureFastProbeWhileOffline();
@@ -186,13 +201,48 @@ export async function applyProxySettings(stateArg, options = {}) {
 
   stopFastProbe();
 
+  const nextSig = computePacSignature(state);
+  if (!forceRefresh) {
+    if (lastAppliedPacSig === nextSig) {
+      return {
+        engine: 'chromium-pac',
+        activeRules: activeRules.length,
+        mode: 'pac_script',
+        bridgeReachable,
+        unchanged: true,
+      };
+    }
+    // Also avoid resetting Chrome's active PAC on MV3 service-worker wake if exact same PAC is already set
+    try {
+      const current = await extApi.proxy.settings.get({ incognito: false });
+      const curData = current?.value?.pacScript?.data || '';
+      const expectedMarker = `/* sig:${nextSig} */`;
+      if (
+        current?.levelOfControl === 'controlled_by_this_extension' &&
+        current?.value?.mode === 'pac_script' &&
+        curData.includes(expectedMarker)
+      ) {
+        lastAppliedPacSig = nextSig;
+        return {
+          engine: 'chromium-pac',
+          activeRules: activeRules.length,
+          mode: 'pac_script',
+          bridgeReachable,
+          unchanged: true,
+        };
+      }
+    } catch {
+      // fall through to apply PAC
+    }
+  }
+
   if (forceRefresh) {
     pacRevision = Date.now();
   } else {
     pacRevision += 1;
   }
 
-  const pacScript = buildPacScript(state, { rev: pacRevision });
+  const pacScript = `/* sig:${nextSig} */\n${buildPacScript(state, { rev: pacRevision })}`;
   await extApi.proxy.settings.set({
     value: {
       mode: 'pac_script',
@@ -200,6 +250,7 @@ export async function applyProxySettings(stateArg, options = {}) {
     },
     scope: 'regular',
   });
+  lastAppliedPacSig = nextSig;
   return {
     engine: 'chromium-pac',
     activeRules: activeRules.length,
@@ -479,18 +530,30 @@ export function initBackground() {
         const state = await loadState();
         const prev = bridgeReachable;
         const { reachable } = await probeLocalBridge(state);
-        if (reachable !== prev) {
-          await applyProxySettings(state, {
-            reachableOverride: reachable,
-            forceRefresh: reachable,
-          });
+        if (reachable) {
+          bridgeProbeMisses = 0;
+          if (!prev) {
+            await applyProxySettings(state, {
+              reachableOverride: true,
+              forceRefresh: false,
+            });
+          }
+        } else {
+          bridgeProbeMisses += 1;
+          // Require 2 consecutive misses before clearing proxy so brief local hiccups never disrupt open tabs
+          if (prev && bridgeProbeMisses >= 2) {
+            await applyProxySettings(state, {
+              reachableOverride: false,
+              forceRefresh: false,
+            });
+          }
         }
       }
     });
   }
 
   if (extApi.tabs?.onUpdated) {
-    extApi.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
+    extApi.tabs.onUpdated.addListener(async (_tabId, changeInfo, tab) => {
       if (bridgeReachable) return;
       const candidateUrl = changeInfo.url || (changeInfo.status === 'loading' ? tab?.url : '');
       if (!candidateUrl || !/^https?:\/\//i.test(candidateUrl)) return;
@@ -502,17 +565,9 @@ export function initBackground() {
         if (!shouldRoute) return;
         const { reachable } = await probeLocalBridge(state);
         if (reachable) {
-          await applyProxySettings(state, { reachableOverride: true, forceRefresh: true });
-          const now = Date.now();
-          const prevReload = recentAutoReloads.get(tabId) || 0;
-          if (now - prevReload > 15000 && extApi.tabs?.reload) {
-            recentAutoReloads.set(tabId, now);
-            try {
-              await extApi.tabs.reload(tabId);
-            } catch {
-              // ignore restricted tabs
-            }
-          }
+          bridgeProbeMisses = 0;
+          // Silently re-sync proxy without ever force-reloading user tabs
+          await applyProxySettings(state, { reachableOverride: true, forceRefresh: false });
         }
       } catch {
         // ignore URL/probe errors
@@ -533,11 +588,11 @@ export function initBackground() {
     return true;
   });
 
-  // Immediately probe bridge and sync proxy on worker wake
+  // Gently sync bridge state on worker wake without resetting an already-identical PAC
   (async () => {
     try {
       const state = await loadState();
-      await applyProxySettings(state, { probe: true, forceRefresh: true });
+      await applyProxySettings(state, { probe: true, forceRefresh: false });
       await syncUpdateAlarm(state);
     } catch (err) {
       console.warn('[WARP Bridge] Startup proxy sync failed:', err);
