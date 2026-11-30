@@ -158,7 +158,7 @@ switch ($Action) {
         }
         if (Test-Path $LegacyLnk) { Remove-Item $LegacyLnk -Force }
         $existing = Get-BridgeStatus
-        if ($existing -and ($existing.install_dir -ne $BridgeDir -or $existing.bridge_version -ne "2.3.0")) {
+        if ($existing -and ($existing.install_dir -ne $BridgeDir -or $existing.bridge_version -ne "2.3.1")) {
             Write-Host "[PryWarp Bridge] Обнаружена предыдущая версия моста — обновляю на месте..." -ForegroundColor Cyan
             Stop-Bridge
         }
