@@ -114,6 +114,56 @@ function switchTab(tabName) {
   }
 }
 
+function formatRelatedPreview(relatedDomains) {
+  const list = Array.isArray(relatedDomains) ? relatedDomains : [];
+  if (list.length === 0) return '';
+  const clean = list.map((d) => (d.startsWith('=') ? d.slice(1) : d));
+  if (clean.length <= 3) return clean.join(' · ');
+  return `${clean.slice(0, 3).join(' · ')} (+${clean.length - 3})`;
+}
+
+async function discoverAndAttachCdns(domain, { silentIfEmpty = false } = {}) {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7500);
+    const resp = await fetch(`${getApiBase()}/api/discover`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ domain }),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!resp.ok) {
+      if (!silentIfEmpty) showToast('Не удалось просканировать сайт');
+      return 0;
+    }
+    const data = await resp.json();
+    const found = Array.isArray(data?.domains) ? data.domains : [];
+    if (found.length === 0) {
+      if (!silentIfEmpty) showToast(`Новых CDN для ${domain} не найдено`);
+      return 0;
+    }
+    const attachRes = await sendBg({
+      type: 'ATTACH_RELATED_DOMAINS',
+      domain,
+      relatedDomains: found,
+    });
+    if (attachRes?.ok) {
+      currentState = attachRes.state;
+      renderState();
+      if (attachRes.addedCount > 0) {
+        showToast(`+${attachRes.addedCount} CDN для ${domain}`);
+      } else if (!silentIfEmpty) {
+        showToast(`Все найденные CDN уже подключены`);
+      }
+      return attachRes.addedCount || 0;
+    }
+  } catch {
+    if (!silentIfEmpty) showToast('Мост не отвечает для поиска CDN');
+  }
+  return 0;
+}
+
 function renderCustomRules(state) {
   el.customRulesList.replaceChildren();
   const rules = Array.isArray(state.customRules) ? state.customRules : [];
@@ -139,14 +189,36 @@ function renderCustomRules(state) {
 
     head.append(title, st);
 
+    const relList = Array.isArray(rule.relatedDomains) ? rule.relatedDomains : [];
     const sub = document.createElement('p');
     sub.className = 'rule-domains';
-    sub.textContent = rule.includeSubdomains !== false ? 'Основной домен + все поддомены' : 'Только точный домен';
+    if (relList.length > 0) {
+      sub.textContent = formatRelatedPreview(relList);
+      sub.title = relList.map((d) => (d.startsWith('=') ? d.slice(1) : `*.${d}`)).join(', ');
+    } else {
+      sub.textContent = rule.includeSubdomains !== false ? 'Основной домен + все поддомены' : 'Только точный домен';
+    }
 
     body.append(head, sub);
 
     const btns = document.createElement('div');
     btns.className = 'rule-btns';
+
+    const cdnBtn = document.createElement('button');
+    cdnBtn.type = 'button';
+    cdnBtn.className = 'btn btn-outline btn-compact';
+    cdnBtn.textContent = 'CDN';
+    cdnBtn.title = 'Найти связанные медиа/CDN домены сайта через мост';
+    cdnBtn.addEventListener('click', async () => {
+      cdnBtn.disabled = true;
+      cdnBtn.textContent = '...';
+      try {
+        await discoverAndAttachCdns(rule.domain, { silentIfEmpty: false });
+      } finally {
+        cdnBtn.textContent = 'CDN';
+        cdnBtn.disabled = false;
+      }
+    });
 
     const toggleBtn = document.createElement('button');
     toggleBtn.type = 'button';
@@ -177,7 +249,7 @@ function renderCustomRules(state) {
       }
     });
 
-    btns.append(toggleBtn, delBtn);
+    btns.append(cdnBtn, toggleBtn, delBtn);
     card.append(body, btns);
     el.customRulesList.appendChild(card);
   }
@@ -678,7 +750,11 @@ function bindEvents() {
       if (res?.ok) {
         currentState = res.state;
         renderState();
-        showToast(`Добавлен ${res.domain}`);
+        const relCount = Array.isArray(res.relatedDomains) ? res.relatedDomains.length : 0;
+        showToast(relCount > 0 ? `Добавлен ${res.domain} (+${relCount} CDN)` : `Добавлен ${res.domain}`);
+        if (!res.fromBundle) {
+          discoverAndAttachCdns(res.domain, { silentIfEmpty: true });
+        }
       }
     }
   });
@@ -693,7 +769,7 @@ function bindEvents() {
       return;
     }
     el.domainHint.className = 'helper-text';
-    el.domainHint.textContent = 'Достаточно основного домена — все поддомены подключатся сами';
+    el.domainHint.textContent = 'Достаточно основного домена — поддомены и CDN подключатся сами';
 
     const res = await sendBg({
       type: 'ADD_RULE',
@@ -705,7 +781,15 @@ function bindEvents() {
       currentState = res.state;
       el.domainInput.value = '';
       renderState();
-      showToast(res.existed ? `${res.domain} уже в списке` : `Добавлен ${res.domain}`);
+      const relCount = Array.isArray(res.relatedDomains) ? res.relatedDomains.length : 0;
+      if (res.existed) {
+        showToast(`${res.domain} уже в списке`);
+      } else {
+        showToast(relCount > 0 ? `Добавлен ${res.domain} (+${relCount} CDN)` : `Добавлен ${res.domain}`);
+      }
+      if (!res.fromBundle) {
+        discoverAndAttachCdns(res.domain, { silentIfEmpty: true });
+      }
     } else {
       el.domainHint.className = 'helper-text is-error';
       el.domainHint.textContent = res?.error || 'Не удалось добавить домен';

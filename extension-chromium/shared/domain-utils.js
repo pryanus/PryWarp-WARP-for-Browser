@@ -139,14 +139,36 @@ export function getActiveRules(state) {
   for (const item of custom) {
     if (!item || !item.enabled) continue;
     const domain = normalizeHostname(item.domain);
-    if (!domain || seen.has(domain)) continue;
-    seen.add(domain);
-    rules.push({
-      domain,
-      includeSubdomains: item.includeSubdomains !== false,
-      enabled: true,
-      preset: null,
-    });
+    if (!domain) continue;
+    const mainSub = item.includeSubdomains !== false;
+    const mainKey = `${mainSub ? '*' : '='}:${domain}`;
+    if (!seen.has(mainKey)) {
+      seen.add(mainKey);
+      rules.push({
+        domain,
+        includeSubdomains: mainSub,
+        enabled: true,
+        preset: null,
+      });
+    }
+    const related = Array.isArray(item.relatedDomains) ? item.relatedDomains : [];
+    for (const rawRel of related) {
+      if (typeof rawRel !== 'string') continue;
+      const isExact = rawRel.startsWith('=');
+      const relDom = normalizeHostname(isExact ? rawRel.slice(1) : rawRel);
+      if (!relDom) continue;
+      const relSub = !isExact;
+      const relKey = `${relSub ? '*' : '='}:${relDom}`;
+      if (seen.has(relKey)) continue;
+      seen.add(relKey);
+      rules.push({
+        domain: relDom,
+        includeSubdomains: relSub,
+        enabled: true,
+        preset: null,
+        parent: domain,
+      });
+    }
   }
 
   return rules;
