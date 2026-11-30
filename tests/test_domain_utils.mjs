@@ -11,6 +11,11 @@ import {
   normalizeHostname,
   parseGitHubRepoUrl,
 } from '../src/shared/domain-utils.js';
+import {
+  BUNDLE_SERVICE_COUNT,
+  lookupOfflineBundle,
+  sanitizeDiscoveredHosts,
+} from '../src/shared/domain-bundles.js';
 
 // 1. Domain normalization & root extraction
 assert.equal(normalizeHostname('https://www.rutracker.org/forum/index.php'), 'www.rutracker.org');
@@ -118,4 +123,54 @@ assert.equal(compareSemver('v1.1.0', '1.0.0'), 1);
 assert.equal(compareSemver('1.0.0', 'v1.0.0'), 0);
 assert.equal(compareSemver('0.9.5', '1.0.0'), -1);
 
-console.log('ALL DOMAIN & PAC UNIT TESTS PASSED');
+// 6. Offline domain bundles (~200+ services) + giant-CDN/analytics guard + PAC exact-host routing
+assert.ok(BUNDLE_SERVICE_COUNT >= 200, `Expected >=200 offline bundles, got ${BUNDLE_SERVICE_COUNT}`);
+
+const twitchRel = lookupOfflineBundle('twitch.tv', extractRootDomain);
+assert.ok(twitchRel.includes('ttvnw.net'), 'Twitch bundle missing ttvnw.net');
+assert.ok(twitchRel.includes('jtvnw.net'), 'Twitch bundle missing jtvnw.net');
+assert.ok(twitchRel.includes('twitchcdn.net'), 'Twitch bundle missing twitchcdn.net');
+
+const pexelsRel = lookupOfflineBundle('pexels.com', extractRootDomain);
+assert.ok(pexelsRel.includes('=pexels.imgix.net'), 'Pexels bundle missing exact =pexels.imgix.net');
+assert.ok(pexelsRel.includes('=images.pexels.com'), 'Pexels bundle missing =images.pexels.com');
+
+const sanitized = sanitizeDiscoveredHosts(
+  [
+    'video-edge-abc.hls.ttvnw.net',
+    'd123abc.cloudfront.net',
+    'cloudfront.net',
+    'www.google-analytics.com',
+    'fonts.googleapis.com',
+    'mc.yandex.ru',
+    'doubleclick.net',
+  ],
+  'twitch.tv',
+  extractRootDomain
+);
+assert.deepEqual(sanitized.sort(), ['=d123abc.cloudfront.net', 'ttvnw.net']);
+
+const bundleState = {
+  enabled: true,
+  youtubeEnabled: false,
+  socksHost: '127.0.0.1',
+  socksPort: 10880,
+  customRules: [
+    { domain: 'twitch.tv', includeSubdomains: true, enabled: true, relatedDomains: twitchRel },
+    { domain: 'pexels.com', includeSubdomains: true, enabled: true, relatedDomains: pexelsRel },
+  ],
+};
+const bundlePac = buildPacScript(bundleState);
+const sb4 = {
+  isPlainHostName: (h) => !h.includes('.'),
+  dnsDomainIs: (h, suffix) => h.endsWith(suffix),
+};
+vm.createContext(sb4);
+vm.runInContext(bundlePac, sb4);
+assert.equal(sb4.FindProxyForURL('https://video-edge-123.hls.ttvnw.net/v1/seg.ts', 'video-edge-123.hls.ttvnw.net'), 'SOCKS5 127.0.0.1:10880');
+assert.equal(sb4.FindProxyForURL('https://static-cdn.jtvnw.net/a.png', 'static-cdn.jtvnw.net'), 'SOCKS5 127.0.0.1:10880');
+assert.equal(sb4.FindProxyForURL('https://pexels.imgix.net/photo.jpg', 'pexels.imgix.net'), 'SOCKS5 127.0.0.1:10880');
+assert.equal(sb4.FindProxyForURL('https://other-site.imgix.net/photo.jpg', 'other-site.imgix.net'), 'DIRECT');
+assert.equal(sb4.FindProxyForURL('https://imgix.net/', 'imgix.net'), 'DIRECT');
+
+console.log(`ALL DOMAIN, BUNDLE (${BUNDLE_SERVICE_COUNT} SERVICES) & PAC UNIT TESTS PASSED`);

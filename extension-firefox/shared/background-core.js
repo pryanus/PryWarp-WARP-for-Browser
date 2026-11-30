@@ -15,6 +15,10 @@ import {
   isLocalOrInternalHost,
   normalizeHostname,
 } from './domain-utils.js';
+import {
+  lookupOfflineBundle,
+  sanitizeDiscoveredHosts,
+} from './domain-bundles.js';
 import { extApi, isFirefoxRuntime, loadState, saveState } from './storage.js';
 import { checkGitHubReleaseUpdate } from './updater.js';
 
@@ -397,27 +401,80 @@ async function handleMessage(message) {
         return { ok: false, error: 'Некорректный домен' };
       }
       const state = await loadState();
+      const offlineBundle = lookupOfflineBundle(domain, extractRootDomain);
+      const extraIncoming = Array.isArray(message.relatedDomains)
+        ? sanitizeDiscoveredHosts(message.relatedDomains, domain, extractRootDomain)
+        : [];
+      const mergedRelated = Array.from(new Set([...offlineBundle, ...extraIncoming]));
+
       const exists = state.customRules.some((r) => r.domain === domain);
       if (exists) {
-        const updatedRules = state.customRules.map((r) =>
-          r.domain === domain ? { ...r, enabled: true } : r
-        );
+        const updatedRules = state.customRules.map((r) => {
+          if (r.domain !== domain) return r;
+          const prevRel = Array.isArray(r.relatedDomains) ? r.relatedDomains : [];
+          return {
+            ...r,
+            enabled: true,
+            relatedDomains: Array.from(new Set([...prevRel, ...mergedRelated])),
+          };
+        });
         const next = await saveState({ customRules: updatedRules });
         await applyProxySettings(next, { probe: true, forceRefresh: true });
-        return { ok: true, state: next, domain, existed: true };
+        return {
+          ok: true,
+          state: next,
+          domain,
+          relatedDomains: mergedRelated,
+          fromBundle: offlineBundle.length > 0,
+          existed: true,
+        };
       }
       const nextRules = [
         {
           domain,
           includeSubdomains: message.includeSubdomains !== false,
           enabled: true,
+          relatedDomains: mergedRelated,
           addedAt: new Date().toISOString(),
         },
         ...state.customRules,
       ];
       const next = await saveState({ customRules: nextRules });
       await applyProxySettings(next, { probe: true, forceRefresh: true });
-      return { ok: true, state: next, domain, existed: false };
+      return {
+        ok: true,
+        state: next,
+        domain,
+        relatedDomains: mergedRelated,
+        fromBundle: offlineBundle.length > 0,
+        existed: false,
+      };
+    }
+
+    case 'ATTACH_RELATED_DOMAINS': {
+      const domain = normalizeHostname(message.domain || '');
+      if (!domain) return { ok: false, error: 'Некорректный домен' };
+      const rawList = Array.isArray(message.relatedDomains) ? message.relatedDomains : [];
+      const cleanList = sanitizeDiscoveredHosts(rawList, domain, extractRootDomain);
+      const state = await loadState();
+      let addedCount = 0;
+      const updatedRules = state.customRules.map((r) => {
+        if (r.domain !== domain) return r;
+        const prev = Array.isArray(r.relatedDomains) ? r.relatedDomains : [];
+        const prevSet = new Set(prev);
+        for (const item of cleanList) {
+          if (!prevSet.has(item)) {
+            prevSet.add(item);
+            addedCount += 1;
+          }
+        }
+        return { ...r, relatedDomains: Array.from(prevSet) };
+      });
+      const next = await saveState({ customRules: updatedRules });
+      if (addedCount > 0) {
+        await applyProxySettings(next, { probe: true, forceRefresh: true });
+      }
+      return { ok: true, state: next, domain, addedCount, relatedDomains: cleanList };
     }
 
     case 'TOGGLE_RULE': {
@@ -478,10 +535,16 @@ async function handleMessage(message) {
       for (const item of incoming) {
         const domain = normalizeHostname(typeof item === 'string' ? item : item?.domain);
         if (!domain || map.has(domain)) continue;
+        const importedRel =
+          typeof item === 'object' && Array.isArray(item.relatedDomains)
+            ? sanitizeDiscoveredHosts(item.relatedDomains, domain, extractRootDomain)
+            : [];
+        const bundleRel = lookupOfflineBundle(domain, extractRootDomain);
         map.set(domain, {
           domain,
           includeSubdomains: typeof item === 'object' ? item.includeSubdomains !== false : true,
           enabled: typeof item === 'object' ? item.enabled !== false : true,
+          relatedDomains: Array.from(new Set([...bundleRel, ...importedRel])),
           addedAt: new Date().toISOString(),
         });
         added += 1;

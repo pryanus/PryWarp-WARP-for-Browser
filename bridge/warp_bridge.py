@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import base64
 import datetime
+import gzip
 import json
 import os
 import re
@@ -48,7 +49,7 @@ WARP_CONFIG = BRIDGE_DIR / "config.json"
 SETTINGS_FILE = BRIDGE_DIR / "bridge_settings.json"
 LOG_FILE = BRIDGE_DIR / "bridge.log"
 
-BRIDGE_VERSION = "2.2.0"
+BRIDGE_VERSION = "2.3.0"
 
 # Verified high-speed Cloudflare WARP AmneziaWG (+i1) endpoints across 5 subnets & 5 non-2408 UDP ports
 AWG_ENDPOINTS: Tuple[Tuple[str, int], ...] = (
@@ -1407,6 +1408,242 @@ class WarpSupervisor:
             }
 
 
+_PUBLIC_HOST_RE = re.compile(r"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
+_MULTI_PART_TLDS = {
+    "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk", "com.ru", "net.ru", "org.ru",
+    "com.ua", "net.ua", "com.by", "com.kz", "com.tr", "com.br", "com.au", "com.cn",
+    "co.jp", "ne.jp", "or.jp", "co.kr", "co.in", "com.mx", "com.sg", "co.il", "com.pl",
+}
+_DISCOVER_GIANT_ROOTS = {
+    "cloudfront.net", "amazonaws.com", "akamaized.net", "akamaihd.net", "akamai.net",
+    "edgekey.net", "edgesuite.net", "fastly.net", "fastlylb.net", "cloudflare.com",
+    "cloudflare.net", "cloudflareinsights.com", "workers.dev", "pages.dev",
+    "azureedge.net", "azurefd.net", "azure.com", "msecnd.net", "windows.net", "googleapis.com",
+    "gstatic.com", "googleusercontent.com", "gvt1.com", "gvt2.com", "google.com",
+    "jsdelivr.net", "unpkg.com", "cdnjs.com", "bootstrapcdn.com", "stackpathcdn.com",
+    "bunnycdn.com", "b-cdn.net", "imgix.net", "cloudinary.com", "shopifycdn.com",
+    "wixstatic.com", "squarespace-cdn.com", "wp.com", "gravatar.com", "typekit.net",
+    "fontawesome.com", "hcaptcha.com", "recaptcha.net", "stripe.com", "paypal.com",
+    "sentry.io", "datadoghq.com", "newrelic.com", "intercom.io", "intercomcdn.com",
+    "zendesk.com", "zdassets.com", "crisp.chat", "onesignal.com", "pusher.com",
+    "ably.io", "segment.io", "segment.com", "mixpanel.com", "amplitude.com",
+    "hotjar.com", "clarity.ms", "yandex.ru", "yandex.net", "yastatic.net",
+    "vk.com", "mail.ru", "live.com", "microsoft.com", "apple.com",
+}
+_DISCOVER_EXACT_SUBDOMAIN_CDNS = {
+    "cloudfront.net", "amazonaws.com", "akamaized.net", "akamaihd.net", "fastly.net",
+    "azureedge.net", "azurefd.net", "b-cdn.net", "bunnycdn.com", "imgix.net",
+    "cloudinary.com", "squarespace-cdn.com", "wixstatic.com",
+}
+_DISCOVER_IGNORE_ROOTS = {
+    "google-analytics.com", "googletagmanager.com", "googlesyndication.com",
+    "googleadservices.com", "doubleclick.net", "facebook.net", "facebook.com",
+    "instagram.com", "twitter.com", "x.com", "youtube.com", "youtu.be",
+    "linkedin.com", "pinterest.com", "tiktok.com", "t.me", "telegram.org",
+    "wa.me", "whatsapp.com", "github.com", "w3.org", "schema.org", "mozilla.org",
+    "creativecommons.org", "criteo.com", "criteo.net", "taboola.com", "outbrain.com",
+    "pubmatic.com", "rubiconproject.com", "openx.net", "adnxs.com", "scorecardresearch.com",
+    "quantserve.com", "amazon-adsystem.com", "moatads.com", "adsrvr.org", "branch.io",
+    "appsflyer.com", "adjust.com", "bugsnag.com", "rollbar.com", "cookielaw.org",
+    "onetrust.com", "cookiebot.com", "trustarc.com", "qualtrics.com", "optimizely.com",
+    "fullstory.com", "logrocket.io", "heapanalytics.com", "pendo.io", "hubspot.com",
+    "hsforms.net", "hs-scripts.com", "marketo.net", "adfox.ru", "adriver.ru",
+    "bing.com", "vimeo.com", "fonts.gstatic.com",
+}
+_RESOURCE_URL_RE = re.compile(
+    r"""<(?:script|img|video|audio|source|link|iframe)\b[^>]*?\b(?:src|href|poster|data-src|srcset)\s*=\s*["']?(?:https?:)?//([a-zA-Z0-9.-]{4,253})""",
+    re.IGNORECASE,
+)
+_CSP_HOST_RE = re.compile(r"(?:https?://)?(?:\*\.)?([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+)")
+
+
+def _extract_root_domain_py(host: str) -> str:
+    h = host.lower().strip().strip(".")
+    if h.startswith("www."):
+        h = h[4:]
+    parts = h.split(".")
+    if len(parts) <= 2:
+        return h
+    last_two = f"{parts[-2]}.{parts[-1]}"
+    if last_two in _MULTI_PART_TLDS and len(parts) >= 3:
+        return ".".join(parts[-3:])
+    return last_two
+
+
+def _is_valid_public_host(host: str) -> bool:
+    h = host.lower().strip().strip(".")
+    if not h or len(h) > 253 or not _PUBLIC_HOST_RE.match(h):
+        return False
+    if h in ("localhost", "ip6-localhost") or h.endswith((".local", ".internal", ".lan", ".home", ".arpa")):
+        return False
+    return True
+
+
+def _socks5_fetch_html_and_headers(
+    socks_host: str,
+    socks_port: int,
+    target_host: str,
+    target_path: str = "/",
+    timeout: float = 6.0,
+    max_bytes: int = 262144,
+) -> Tuple[int, Dict[str, str], str]:
+    raw_sock: Optional[socket.socket] = None
+    tls_sock: Optional[ssl.SSLSocket] = None
+    try:
+        raw_sock = socket.create_connection((socks_host, socks_port), timeout=timeout)
+        raw_sock.settimeout(timeout)
+        raw_sock.sendall(b"\x05\x01\x00")
+        if raw_sock.recv(2) != b"\x05\x00":
+            return 0, {}, ""
+        hb = target_host.encode("ascii")
+        raw_sock.sendall(b"\x05\x01\x00\x03" + bytes([len(hb)]) + hb + struct.pack("!H", 443))
+        hdr = raw_sock.recv(4)
+        if len(hdr) != 4 or hdr[1] != 0:
+            return 0, {}, ""
+        atyp = hdr[3]
+        if atyp == 1:
+            raw_sock.recv(6)
+        elif atyp == 3:
+            raw_sock.recv(raw_sock.recv(1)[0] + 2)
+        elif atyp == 4:
+            raw_sock.recv(18)
+
+        ctx = ssl.create_default_context()
+        tls_sock = ctx.wrap_socket(raw_sock, server_hostname=target_host)
+        tls_sock.settimeout(timeout)
+
+        req = (
+            f"GET {target_path} HTTP/1.1\r\n"
+            f"Host: {target_host}\r\n"
+            f"User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36\r\n"
+            f"Accept: text/html,application/xhtml+xml;q=0.9,*/*;q=0.8\r\n"
+            f"Accept-Encoding: gzip, identity\r\n"
+            f"Connection: close\r\n\r\n"
+        ).encode("ascii")
+        tls_sock.sendall(req)
+
+        chunks = []
+        total = 0
+        while total < max_bytes:
+            chunk = tls_sock.recv(min(8192, max_bytes - total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+
+        raw_bytes = b"".join(chunks)
+        head_b, _, body_b = raw_bytes.partition(b"\r\n\r\n")
+        head_lines = head_b.decode("latin-1", errors="replace").splitlines()
+        status = 0
+        if head_lines:
+            parts = head_lines[0].split(" ")
+            if len(parts) >= 2 and parts[1].isdigit():
+                status = int(parts[1])
+        headers: Dict[str, str] = {}
+        for line in head_lines[1:]:
+            if ":" in line:
+                k, v = line.split(":", 1)
+                lk = k.strip().lower()
+                headers[lk] = f"{headers[lk]}, {v.strip()}" if lk in headers else v.strip()
+
+        if "chunked" in headers.get("transfer-encoding", "").lower():
+            out = bytearray()
+            pos = 0
+            while pos < len(body_b):
+                nl = body_b.find(b"\r\n", pos)
+                if nl == -1:
+                    break
+                try:
+                    sz = int(body_b[pos:nl].split(b";")[0].strip(), 16)
+                except ValueError:
+                    break
+                if sz == 0:
+                    break
+                out.extend(body_b[nl + 2 : nl + 2 + sz])
+                pos = nl + 2 + sz + 2
+            body_b = bytes(out)
+
+        if "gzip" in headers.get("content-encoding", "").lower():
+            try:
+                body_b = gzip.decompress(body_b)
+            except Exception:
+                pass
+
+        return status, headers, body_b.decode("utf-8", errors="replace")
+    except Exception:
+        return 0, {}, ""
+    finally:
+        for s in (tls_sock, raw_sock):
+            if s is not None:
+                try:
+                    s.close()
+                except Exception:
+                    pass
+
+
+def discover_site_cdns(socks_host: str, socks_port: int, raw_domain: str) -> Dict[str, Any]:
+    host = str(raw_domain or "").strip().lower()
+    host = re.sub(r"^https?://", "", host).split("/")[0].split(":")[0].strip(".")
+    if not _is_valid_public_host(host):
+        return {"ok": False, "error": "Некорректный домен", "domains": []}
+
+    primary_root = _extract_root_domain_py(host)
+    status, headers, html = _socks5_fetch_html_and_headers(socks_host, socks_port, host, "/")
+    # Follow single redirect (e.g. domain.com -> www.domain.com)
+    if status in (301, 302, 303, 307, 308) and headers.get("location"):
+        loc = headers["location"].strip()
+        parsed = urllib.parse.urlparse(loc if "://" in loc else f"https://{host}{loc}")
+        next_host = (parsed.hostname or "").lower()
+        next_path = parsed.path or "/"
+        if parsed.query:
+            next_path = f"{next_path}?{parsed.query}"
+        if _is_valid_public_host(next_host):
+            status, headers, html = _socks5_fetch_html_and_headers(socks_host, socks_port, next_host, next_path)
+
+    if status == 0 and not html:
+        return {"ok": False, "error": "Не удалось получить ответ от сайта", "domains": []}
+
+    scores: Dict[str, int] = {}
+
+    def _consider(candidate_host: str, weight: int) -> None:
+        ch = candidate_host.lower().strip().strip(".")
+        if not _is_valid_public_host(ch):
+            return
+        root = _extract_root_domain_py(ch)
+        if not root or root == primary_root:
+            return
+        if root in _DISCOVER_IGNORE_ROOTS:
+            return
+        if root in _DISCOVER_GIANT_ROOTS:
+            if root in _DISCOVER_EXACT_SUBDOMAIN_CDNS and ch != root:
+                key = f"={ch}"
+                scores[key] = scores.get(key, 0) + weight
+            return
+        bonus = 2 if any(tok in ch for tok in ("cdn", "static", "media", "img", "video", "hls", "asset", "edge", "stream", "file")) else 0
+        scores[root] = scores.get(root, 0) + weight + bonus
+
+    # 1. Extract from HTML resource tags (script/img/video/source/link — never <a href>)
+    for m in _RESOURCE_URL_RE.finditer(html):
+        _consider(m.group(1), 3)
+
+    # 2. Extract from CSP resource directives
+    csp = headers.get("content-security-policy", "")
+    if csp:
+        for directive in csp.split(";"):
+            d_clean = directive.strip().lower()
+            if d_clean.startswith(("media-src", "img-src", "script-src", "connect-src", "font-src")):
+                for m in _CSP_HOST_RE.finditer(d_clean):
+                    _consider(m.group(1), 2)
+
+    ranked = [k for k, _ in sorted(scores.items(), key=lambda kv: (-kv[1], kv[0]))[:8]]
+    return {
+        "ok": True,
+        "domain": primary_root,
+        "http_status": status,
+        "domains": ranked,
+    }
+
+
 def check_engine_github_release() -> Dict[str, Any]:
     url = "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest"
     req = urllib.request.Request(
@@ -1510,6 +1747,11 @@ def make_handler(supervisor: WarpSupervisor, shutdown_cb):
             elif self.path == "/api/probe":
                 supervisor.run_probe()
                 self._send_json(200, supervisor.get_status())
+            elif self.path == "/api/discover":
+                domain = body.get("domain", "") if isinstance(body, dict) else ""
+                st = supervisor.get_status()
+                res = discover_site_cdns(st["socks_host"], int(st["socks_port"]), domain)
+                self._send_json(200 if res.get("ok") else 400, res)
             elif self.path == "/api/check-usque-update":
                 res = check_engine_github_release()
                 res["current_version"] = supervisor.mihomo_version
