@@ -49,7 +49,7 @@ WARP_CONFIG = BRIDGE_DIR / "config.json"
 SETTINGS_FILE = BRIDGE_DIR / "bridge_settings.json"
 LOG_FILE = BRIDGE_DIR / "bridge.log"
 
-BRIDGE_VERSION = "2.3.0"
+BRIDGE_VERSION = "2.3.1"
 
 # Verified high-speed Cloudflare WARP AmneziaWG (+i1) endpoints across 5 subnets & 5 non-2408 UDP ports
 AWG_ENDPOINTS: Tuple[Tuple[str, int], ...] = (
@@ -474,7 +474,7 @@ def write_mihomo_runtime_yaml(
     dns_yaml = ", ".join(str(d) for d in dns_servers)
     ip4 = str(account["ip4"]).split("/")[0]
     ip6 = str(account.get("ip6") or "").split("/")[0]
-    ipv6_line = f"    ipv6: {ip6}\n" if ip6 else ""
+    ipv6_line = f"    ipv6: {ip6}\n    ip-version: ipv6-prefer\n" if ip6 else ""
 
     proxies_blocks: List[str] = []
     proxy_names: List[str] = []
@@ -522,6 +522,8 @@ def write_mihomo_runtime_yaml(
         f"{ctrl_lines}"
         f"allow-lan: false\n"
         f"mode: global\n"
+        f"keep-alive-interval: 15\n"
+        f"keep-alive-idle: 60\n"
         f"log-level: warning\n"
         f"ipv6: true\n"
         f"\n"
