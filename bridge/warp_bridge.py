@@ -1450,7 +1450,15 @@ _DISCOVER_IGNORE_ROOTS = {
     "onetrust.com", "cookiebot.com", "trustarc.com", "qualtrics.com", "optimizely.com",
     "fullstory.com", "logrocket.io", "heapanalytics.com", "pendo.io", "hubspot.com",
     "hsforms.net", "hs-scripts.com", "marketo.net", "adfox.ru", "adriver.ru",
-    "bing.com", "vimeo.com", "fonts.gstatic.com",
+    "bing.com", "vimeo.com", "fonts.gstatic.com", "datadoghq-browser-agent.com",
+    "browser-intake-datadoghq.com", "hotjar.io", "2mdn.net", "adtrafficquality.google",
+    "statsigapi.net", "btloader.com", "braze.com", "cookiepro.com", "trustpilot.com",
+    "vntsm.com", "awswaf.com", "captcha-delivery.com", "mineos.ai",
+}
+_FILE_EXT_FAKE_TLDS = {
+    "js", "mjs", "cjs", "css", "png", "jpg", "jpeg", "gif", "svg", "webp", "avif",
+    "ico", "woff", "woff2", "ttf", "eot", "json", "xml", "map", "html", "htm", "php",
+    "mp4", "webm", "m3u8", "ts", "mp3", "wav", "pdf", "zip",
 }
 _RESOURCE_URL_RE = re.compile(
     r"""<(?:script|img|video|audio|source|link|iframe)\b[^>]*?\b(?:src|href|poster|data-src|srcset)\s*=\s*["']?(?:https?:)?//([a-zA-Z0-9.-]{4,253})""",
@@ -1477,6 +1485,9 @@ def _is_valid_public_host(host: str) -> bool:
     if not h or len(h) > 253 or not _PUBLIC_HOST_RE.match(h):
         return False
     if h in ("localhost", "ip6-localhost") or h.endswith((".local", ".internal", ".lan", ".home", ".arpa")):
+        return False
+    tld = h.rsplit(".", 1)[-1]
+    if tld in _FILE_EXT_FAKE_TLDS:
         return False
     return True
 
