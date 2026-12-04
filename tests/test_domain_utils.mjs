@@ -12,7 +12,10 @@ import {
   parseGitHubRepoUrl,
 } from '../src/shared/domain-utils.js';
 import {
+  ANALYTICS_AND_AD_ROOTS,
   BUNDLE_SERVICE_COUNT,
+  GIANT_SHARED_ROOTS,
+  SERVICE_BUNDLES,
   lookupOfflineBundle,
   sanitizeDiscoveredHosts,
 } from '../src/shared/domain-bundles.js';
@@ -123,8 +126,44 @@ assert.equal(compareSemver('v1.1.0', '1.0.0'), 1);
 assert.equal(compareSemver('1.0.0', 'v1.0.0'), 0);
 assert.equal(compareSemver('0.9.5', '1.0.0'), -1);
 
-// 6. Offline domain bundles (~200+ services) + giant-CDN/analytics guard + PAC exact-host routing
-assert.ok(BUNDLE_SERVICE_COUNT >= 200, `Expected >=200 offline bundles, got ${BUNDLE_SERVICE_COUNT}`);
+// 6. Full automated audit of EVERY group in SERVICE_BUNDLES + giant-CDN/analytics guard + PAC exact-host routing
+assert.ok(BUNDLE_SERVICE_COUNT >= 300, `Expected >=300 indexed triggers, got ${BUNDLE_SERVICE_COUNT}`);
+
+for (const group of SERVICE_BUNDLES) {
+  assert.ok(Array.isArray(group) && group.length >= 2, `Bundle group must have >=2 entries: ${JSON.stringify(group)}`);
+  const wildcardRoots = new Set();
+  for (const entry of group) {
+    const isExact = entry.startsWith('=');
+    const clean = isExact ? entry.slice(1) : entry;
+    assert.equal(normalizeHostname(clean), clean, `Invalid hostname in SERVICE_BUNDLES: ${entry}`);
+    assert.ok(!ANALYTICS_AND_AD_ROOTS.has(clean), `Analytics root leaked into SERVICE_BUNDLES: ${entry}`);
+    if (!isExact) {
+      assert.ok(!GIANT_SHARED_ROOTS.has(clean), `Giant shared root MUST NOT be wildcarded in SERVICE_BUNDLES: ${entry}`);
+      const root = extractRootDomain(clean);
+      if (GIANT_SHARED_ROOTS.has(root)) {
+        // Subdomains of google.com/apple.com (e.g. gemini.google.com, music.apple.com) are allowed,
+        // but shared CDN subdomains (cloudfront, amazonaws, akamaized, imgix, etc.) MUST use "=" exact prefix
+        assert.ok(
+          root === 'google.com' || root === 'apple.com',
+          `Shared CDN subdomain must use '=' exact prefix: ${entry}`
+        );
+      }
+      wildcardRoots.add(clean);
+    }
+  }
+  // Ensure no redundant "=sub.example.com" when "example.com" is already a wildcard in the same group
+  for (const entry of group) {
+    if (entry.startsWith('=')) {
+      const clean = entry.slice(1);
+      for (const w of wildcardRoots) {
+        assert.ok(
+          clean !== w && !clean.endsWith(`.${w}`),
+          `Redundant exact entry ${entry} already covered by wildcard ${w}`
+        );
+      }
+    }
+  }
+}
 
 const twitchRel = lookupOfflineBundle('twitch.tv', extractRootDomain);
 assert.ok(twitchRel.includes('ttvnw.net'), 'Twitch bundle missing ttvnw.net');
@@ -132,10 +171,29 @@ assert.ok(twitchRel.includes('jtvnw.net'), 'Twitch bundle missing jtvnw.net');
 assert.ok(twitchRel.includes('twitchcdn.net'), 'Twitch bundle missing twitchcdn.net');
 assert.ok(twitchRel.includes('=d2nvs31859zcd8.cloudfront.net'), 'Twitch bundle missing exact VOD CloudFront host');
 assert.ok(twitchRel.includes('=d3vd9lfkzbru3h.cloudfront.net'), 'Twitch bundle missing exact VOD CloudFront host #2');
+assert.ok(twitchRel.filter((d) => d.endsWith('.cloudfront.net')).length === 27, 'Expected all 27 Twitch VOD CloudFront hosts');
 
 const pexelsRel = lookupOfflineBundle('pexels.com', extractRootDomain);
-assert.ok(pexelsRel.includes('=pexels.imgix.net'), 'Pexels bundle missing exact =pexels.imgix.net');
-assert.ok(pexelsRel.includes('=images.pexels.com'), 'Pexels bundle missing =images.pexels.com');
+assert.ok(pexelsRel.includes('=pexels.imgix.net'), 'Pexels bundle missing =pexels.imgix.net');
+assert.ok(pexelsRel.includes('=pexels.s3.amazonaws.com'), 'Pexels bundle missing =pexels.s3.amazonaws.com');
+assert.ok(pexelsRel.includes('=vod-progressive.akamaized.net'), 'Pexels bundle missing =vod-progressive.akamaized.net');
+
+// Spot-check v2fly-enriched critical services
+assert.ok(lookupOfflineBundle('shutterstock.com', extractRootDomain).includes('picdn.net'));
+assert.ok(lookupOfflineBundle('artstation.com', extractRootDomain).includes('artstationmedia.com'));
+assert.ok(lookupOfflineBundle('deviantart.com', extractRootDomain).includes('da-files.com'));
+assert.ok(lookupOfflineBundle('envato.com', extractRootDomain).includes('envato-static.com'));
+assert.ok(lookupOfflineBundle('discord.com', extractRootDomain).includes('discordsays.com'));
+assert.ok(lookupOfflineBundle('spotify.com', extractRootDomain).includes('=audio-ak-spotify-com.akamaized.net'));
+assert.ok(lookupOfflineBundle('primevideo.com', extractRootDomain).includes('=d1v5ir2lpwr8os.cloudfront.net'));
+assert.ok(lookupOfflineBundle('kick.com', extractRootDomain).includes('live-video.net'));
+assert.ok(lookupOfflineBundle('tiktok.com', extractRootDomain).includes('tiktokcdn-eu.com'));
+assert.ok(lookupOfflineBundle('chatgpt.com', extractRootDomain).includes('=chatgpt.livekit.cloud'));
+assert.ok(lookupOfflineBundle('claude.ai', extractRootDomain).includes('claudeusercontent.com'));
+assert.ok(lookupOfflineBundle('steampowered.com', extractRootDomain).includes('steamcontent.com'));
+assert.ok(lookupOfflineBundle('github.com', extractRootDomain).includes('=github-production-release-asset-2e65be.s3.amazonaws.com'));
+assert.ok(lookupOfflineBundle('notion.so', extractRootDomain).includes('notionusercontent.com'));
+assert.ok(lookupOfflineBundle('telegram.org', extractRootDomain).includes('cdn-telegram.org'));
 
 const sanitized = sanitizeDiscoveredHosts(
   [
