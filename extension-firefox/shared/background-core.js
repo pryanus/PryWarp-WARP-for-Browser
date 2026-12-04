@@ -572,9 +572,23 @@ export function initBackground() {
 
   extApi.runtime.onInstalled.addListener(async () => {
     const state = await loadState();
-    await saveState(state);
-    await applyProxySettings(state, { probe: true, forceRefresh: true });
-    await syncUpdateAlarm(state);
+    // Auto-enrich existing user rules with any newly added offline bundle domains (e.g. Twitch VOD hosts)
+    let enriched = false;
+    const upgradedRules = (state.customRules || []).map((r) => {
+      if (!r?.domain) return r;
+      const bundle = lookupOfflineBundle(r.domain, extractRootDomain);
+      if (bundle.length === 0) return r;
+      const prev = Array.isArray(r.relatedDomains) ? r.relatedDomains : [];
+      const merged = Array.from(new Set([...prev, ...bundle]));
+      if (merged.length !== prev.length) {
+        enriched = true;
+        return { ...r, relatedDomains: merged };
+      }
+      return r;
+    });
+    const nextState = enriched ? await saveState({ customRules: upgradedRules }) : await saveState(state);
+    await applyProxySettings(nextState, { probe: true, forceRefresh: true });
+    await syncUpdateAlarm(nextState);
   });
 
   if (extApi.runtime.onStartup) {

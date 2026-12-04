@@ -130,6 +130,8 @@ const twitchRel = lookupOfflineBundle('twitch.tv', extractRootDomain);
 assert.ok(twitchRel.includes('ttvnw.net'), 'Twitch bundle missing ttvnw.net');
 assert.ok(twitchRel.includes('jtvnw.net'), 'Twitch bundle missing jtvnw.net');
 assert.ok(twitchRel.includes('twitchcdn.net'), 'Twitch bundle missing twitchcdn.net');
+assert.ok(twitchRel.includes('=d2nvs31859zcd8.cloudfront.net'), 'Twitch bundle missing exact VOD CloudFront host');
+assert.ok(twitchRel.includes('=d3vd9lfkzbru3h.cloudfront.net'), 'Twitch bundle missing exact VOD CloudFront host #2');
 
 const pexelsRel = lookupOfflineBundle('pexels.com', extractRootDomain);
 assert.ok(pexelsRel.includes('=pexels.imgix.net'), 'Pexels bundle missing exact =pexels.imgix.net');
@@ -169,6 +171,9 @@ vm.createContext(sb4);
 vm.runInContext(bundlePac, sb4);
 assert.equal(sb4.FindProxyForURL('https://video-edge-123.hls.ttvnw.net/v1/seg.ts', 'video-edge-123.hls.ttvnw.net'), 'SOCKS5 127.0.0.1:10880');
 assert.equal(sb4.FindProxyForURL('https://static-cdn.jtvnw.net/a.png', 'static-cdn.jtvnw.net'), 'SOCKS5 127.0.0.1:10880');
+assert.equal(sb4.FindProxyForURL('https://d2nvs31859zcd8.cloudfront.net/vod/chunk.ts', 'd2nvs31859zcd8.cloudfront.net'), 'SOCKS5 127.0.0.1:10880');
+assert.equal(sb4.FindProxyForURL('https://d3vd9lfkzbru3h.cloudfront.net/vod/chunk.ts', 'd3vd9lfkzbru3h.cloudfront.net'), 'SOCKS5 127.0.0.1:10880');
+assert.equal(sb4.FindProxyForURL('https://unrelated-site.cloudfront.net/file.js', 'unrelated-site.cloudfront.net'), 'DIRECT');
 assert.equal(sb4.FindProxyForURL('https://pexels.imgix.net/photo.jpg', 'pexels.imgix.net'), 'SOCKS5 127.0.0.1:10880');
 assert.equal(sb4.FindProxyForURL('https://other-site.imgix.net/photo.jpg', 'other-site.imgix.net'), 'DIRECT');
 assert.equal(sb4.FindProxyForURL('https://imgix.net/', 'imgix.net'), 'DIRECT');
