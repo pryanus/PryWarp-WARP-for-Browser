@@ -49,18 +49,44 @@ WARP_CONFIG = BRIDGE_DIR / "config.json"
 SETTINGS_FILE = BRIDGE_DIR / "bridge_settings.json"
 LOG_FILE = BRIDGE_DIR / "bridge.log"
 
-BRIDGE_VERSION = "2.3.1"
+BRIDGE_VERSION = "2.4.0"
 
-# Verified high-speed Cloudflare WARP AmneziaWG (+i1) endpoints across 5 subnets & 5 non-2408 UDP ports
+# Verified high-speed Cloudflare WARP AmneziaWG endpoints across 5 subnets & 5 non-2408 UDP ports
 AWG_ENDPOINTS: Tuple[Tuple[str, int], ...] = (
-    ("162.159.195.2", 500),
-    ("162.159.192.1", 894),
-    ("188.114.98.224", 939),
-    ("188.114.97.170", 854),
-    ("188.114.99.224", 1002),
-    ("162.159.195.15", 894),
     ("162.159.192.8", 500),
+    ("162.159.195.2", 500),
+    ("188.114.99.224", 1002),
+    ("188.114.97.170", 854),
+    ("188.114.98.224", 939),
+    ("162.159.195.15", 894),
     ("188.114.97.1", 894),
+    ("162.159.192.1", 894),
+)
+
+# Multi-profile AmneziaWG 1.5 CPS obfuscation presets (auto-rotated if ISP/DPI filters one signature)
+AWG_PROFILES: Tuple[Dict[str, Any], ...] = (
+    {
+        "name": "hybrid",
+        "jc": 7,
+        "jmin": 80,
+        "jmax": 600,
+        "i1": "<b 0x000100002112a442><r 12>",
+        "i2": "<r 128>",
+    },
+    {
+        "name": "stun",
+        "jc": 6,
+        "jmin": 60,
+        "jmax": 250,
+        "i1": "<b 0x000100002112a442><r 12>",
+    },
+    {
+        "name": "bigjunk",
+        "jc": 8,
+        "jmin": 100,
+        "jmax": 800,
+        "i1": "<r 128>",
+    },
 )
 
 # Official Cloudflare WARP MASQUE endpoints for usque fallback
@@ -462,6 +488,7 @@ def write_mihomo_runtime_yaml(
     excluded_endpoints: Optional[set] = None,
     ctrl_port: Optional[int] = None,
     ctrl_secret: str = "",
+    awg_profile: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Path, List[Tuple[str, int]]]:
     n = len(AWG_ENDPOINTS)
     ordered = [AWG_ENDPOINTS[(endpoint_offset + i) % n] for i in range(n)]
@@ -469,6 +496,15 @@ def write_mihomo_runtime_yaml(
     active_pool = [(srv, port) for (srv, port) in ordered if f"{srv}:{port}" not in excluded]
     if len(active_pool) < 2:
         active_pool = ordered
+
+    prof = awg_profile or AWG_PROFILES[0]
+    jc = int(prof.get("jc", 7))
+    jmin = int(prof.get("jmin", 80))
+    jmax = int(prof.get("jmax", 600))
+    i1_val = prof.get("i1")
+    i2_val = prof.get("i2")
+    i1_line = f'      i1: "{i1_val}"\n' if i1_val else ""
+    i2_line = f'      i2: "{i2_val}"\n' if i2_val else ""
 
     reserved = account.get("reserved") or [0, 0, 0]
     dns_yaml = ", ".join(str(d) for d in dns_servers)
@@ -497,16 +533,17 @@ def write_mihomo_runtime_yaml(
             f"    remote-dns-resolve: true\n"
             f"    dns: [{dns_yaml}]\n"
             f"    amnezia-wg-option:\n"
-            f"      jc: 4\n"
-            f"      jmin: 40\n"
-            f"      jmax: 70\n"
+            f"      jc: {jc}\n"
+            f"      jmin: {jmin}\n"
+            f"      jmax: {jmax}\n"
             f"      s1: 0\n"
             f"      s2: 0\n"
             f"      h1: 1\n"
             f"      h2: 2\n"
             f"      h3: 3\n"
             f"      h4: 4\n"
-            f'      i1: "<b 0xc700000001><r 8><b 0x00000000>"\n'
+            f"{i1_line}"
+            f"{i2_line}"
         )
 
     names_block = "\n".join(f'      - "{p}"' for p in proxy_names)
@@ -753,7 +790,9 @@ class WarpSupervisor:
         self.active_transport: str = self._resolve_initial_transport(mode)
         self.active_engine: str = "mihomo" if self.active_transport == "awg" else "usque"
         self.awg_endpoint_idx: int = 0
+        self.awg_profile_idx: int = 0
         self.masque_endpoint_idx: int = 0
+        self.last_soft_retry_failure: int = 0
 
         self.state: str = "starting"
         self.warp_status: str = "off"
@@ -922,6 +961,17 @@ class WarpSupervisor:
             except Exception:
                 pass
 
+    def _wait_socks_port_free(self, timeout: float = 1.5) -> None:
+        host = str(self.settings["socks_host"])
+        port = int(self.settings["socks_port"])
+        deadline = time.perf_counter() + timeout
+        while time.perf_counter() < deadline:
+            try:
+                with socket.create_connection((host, port), timeout=0.15):
+                    time.sleep(0.08)
+            except OSError:
+                return
+
     def _stop_proc_locked(self) -> None:
         if self.proc is not None:
             proc = self.proc
@@ -936,6 +986,7 @@ class WarpSupervisor:
                         proc.wait(timeout=2)
             except Exception:
                 pass
+            self._wait_socks_port_free(timeout=1.5)
 
     def _start_proc_locked(self, transport: str) -> bool:
         self._stop_proc_locked()
@@ -970,6 +1021,7 @@ class WarpSupervisor:
             excluded = self._prune_quarantine_locked()
             ctrl_port = _pick_free_local_port()
             ctrl_secret = secrets.token_hex(16)
+            awg_prof = AWG_PROFILES[self.awg_profile_idx % len(AWG_PROFILES)]
             cfg_path, active_pool = write_mihomo_runtime_yaml(
                 account=account,
                 socks_host=socks_host,
@@ -980,6 +1032,7 @@ class WarpSupervisor:
                 excluded_endpoints=excluded,
                 ctrl_port=ctrl_port,
                 ctrl_secret=ctrl_secret,
+                awg_profile=awg_prof,
             )
             self.mihomo_ctrl_port = ctrl_port
             self.mihomo_ctrl_secret = ctrl_secret
@@ -989,7 +1042,7 @@ class WarpSupervisor:
             tag = "mihomo"
             engine = "mihomo"
             log_line(
-                f"Starting mihomo AmneziaWG (+i1, primary={primary_ep[0]}:{primary_ep[1]}, pool={len(active_pool)}/{len(AWG_ENDPOINTS)}, mtu={mtu}) "
+                f"Starting mihomo AmneziaWG (profile={awg_prof['name']}, primary={primary_ep[0]}:{primary_ep[1]}, pool={len(active_pool)}/{len(AWG_ENDPOINTS)}, mtu={mtu}) "
                 f"on {socks_host}:{socks_port}"
             )
         else:
@@ -1118,10 +1171,13 @@ class WarpSupervisor:
                 # Manual Reset quarantines the current active endpoint so mihomo switches to a fresh one
                 if target == "awg":
                     self._quarantine_current_awg_locked(time.time(), "manual reset")
+                    if self.state != "online":
+                        self.awg_profile_idx = (self.awg_profile_idx + 1) % len(AWG_PROFILES)
                 elif target == "quic":
                     self.masque_endpoint_idx = (self.masque_endpoint_idx + 1) % len(PREFERRED_MASQUE_ENDPOINTS)
             self.restarts += 1
             self.consecutive_failures = 0
+            self.last_soft_retry_failure = 0
             self.fallback_since = None
             self.recovery_backoff_mult = 1
             log_line(f"Reconnect requested (target={target}, restart #{self.restarts})")
@@ -1186,6 +1242,7 @@ class WarpSupervisor:
                 self.youtube_ms = info.get("youtube_ms")
                 self.last_error = ""
                 self.consecutive_failures = 0
+                self.last_soft_retry_failure = 0
                 self.cold_start_pending = False
                 self.cold_warmup_misses = 0
                 if self.active_transport == "awg":
@@ -1254,8 +1311,12 @@ class WarpSupervisor:
                     log_line(f"Watchdog detected {self.active_engine} exit — restarting...")
                     with self.lock:
                         self.restarts += 1
-                        self._start_proc_locked(self.active_transport)
-                    self._wait_ready_before_probe()
+                        started = self._start_proc_locked(self.active_transport)
+                    if started:
+                        self._wait_ready_before_probe()
+                    else:
+                        # Avoid tight retry spam if PC just booted without internet yet
+                        self.stop_event.wait(10.0)
                     continue
 
                 # In auto mode, periodically recover from backup HTTP/2 back to high-speed AmneziaWG
@@ -1271,10 +1332,13 @@ class WarpSupervisor:
                         should_recover = True
                         self.restarts += 1
                         self.consecutive_failures = 0
+                        self.last_soft_retry_failure = 0
                         self.quarantined_endpoints.clear()
+                        self.awg_profile_idx = 0
                         self.fallback_since = now
                         self.recovery_backoff_mult = min(3, self.recovery_backoff_mult + 1)
-                        log_line(f"Auto-recovery: retrying primary transport {self.active_transport} -> awg")
+                        prof_name = AWG_PROFILES[self.awg_profile_idx]["name"]
+                        log_line(f"Auto-recovery: retrying primary transport {self.active_transport} -> awg (profile={prof_name})")
                         self._start_proc_locked("awg")
                 if should_recover:
                     self._wait_ready_before_probe()
@@ -1315,19 +1379,24 @@ class WarpSupervisor:
                     if not ok:
                         need_wait_ready = False
                         with self.lock:
-                            failures = self.consecutive_failures
-                            # Calm recovery: let 1-2 transient misses pass without killing live streams;
-                            # rotate AmneziaWG only on sustained failure (#3 and #5) before HTTP/2 fallback (#6).
+                            # Never trigger soft-retry or failover while cold-start warm-up probes are still running
+                            failures = 0 if self.cold_start_pending else self.consecutive_failures
+                            # Maximum priority to AmneziaWG: try 3 distinct CPS obfuscation profiles
+                            # (hybrid -> stun -> bigjunk) on failure #3 and #5 before falling back to HTTP/2 (#6).
                             if (
                                 mode == "auto"
                                 and self.active_transport == "awg"
                                 and failures in (3, 5)
+                                and failures != self.last_soft_retry_failure
                                 and failures < failover_threshold
                             ):
+                                self.last_soft_retry_failure = failures
+                                self.awg_profile_idx = (self.awg_profile_idx + 1) % len(AWG_PROFILES)
+                                next_prof = AWG_PROFILES[self.awg_profile_idx]["name"]
                                 self._quarantine_current_awg_locked(now, f"sustained failure {failures}/{failover_threshold}")
                                 self.restarts += 1
                                 log_line(
-                                    f"AmneziaWG soft-retry ({failures}/{failover_threshold}): rotating away from unresponsive endpoint"
+                                    f"AmneziaWG soft-retry ({failures}/{failover_threshold}): switching to profile={next_prof} & fresh endpoint"
                                 )
                                 self._start_proc_locked("awg")
                                 need_wait_ready = True
@@ -1338,10 +1407,12 @@ class WarpSupervisor:
                                         self.fallback_since = time.time()
                                     elif self.active_transport == "http2" and self.has_mihomo:
                                         next_t = "awg"
+                                        self.awg_profile_idx = (self.awg_profile_idx + 1) % len(AWG_PROFILES)
                                         self.awg_endpoint_idx = (self.awg_endpoint_idx + 1) % len(AWG_ENDPOINTS)
                                         self.fallback_since = None
                                     else:
                                         next_t = self.active_transport
+                                        self.awg_profile_idx = (self.awg_profile_idx + 1) % len(AWG_PROFILES)
                                         self.awg_endpoint_idx = (self.awg_endpoint_idx + 1) % len(AWG_ENDPOINTS)
                                     log_line(
                                         f"Auto-failover: switching transport {self.active_transport} -> {next_t}"
@@ -1349,14 +1420,16 @@ class WarpSupervisor:
                                 else:
                                     next_t = self.active_transport
                                     if next_t == "awg":
+                                        self.awg_profile_idx = (self.awg_profile_idx + 1) % len(AWG_PROFILES)
                                         self.awg_endpoint_idx = (self.awg_endpoint_idx + 1) % len(AWG_ENDPOINTS)
                                     elif next_t == "quic":
                                         self.masque_endpoint_idx = (self.masque_endpoint_idx + 1) % len(
                                             PREFERRED_MASQUE_ENDPOINTS
                                         )
-                                    log_line(f"Watchdog restarting {next_t} on rotated endpoint")
+                                    log_line(f"Watchdog restarting {next_t} on rotated endpoint/profile")
                                 self.restarts += 1
                                 self.consecutive_failures = 0
+                                self.last_soft_retry_failure = 0
                                 self._start_proc_locked(next_t)
                                 need_wait_ready = True
                         if need_wait_ready:
@@ -1393,6 +1466,7 @@ class WarpSupervisor:
                 "youtube_ms": self.youtube_ms,
                 "transport": self.active_transport,
                 "transport_mode": self.settings.get("transport_mode", "auto"),
+                "awg_profile": AWG_PROFILES[self.awg_profile_idx % len(AWG_PROFILES)]["name"],
                 "mtu": int(self.settings.get("mtu", 1280)),
                 "endpoint": ep_str,
                 "socks_host": self.settings["socks_host"],

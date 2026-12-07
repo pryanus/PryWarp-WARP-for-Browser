@@ -77,6 +77,7 @@ let proxyConflict = false;
 let currentTabRootDomain = null;
 let currentTabId = null;
 let lastBridgeReachable = null;
+let bridgeActionInFlight = false;
 let toastTimer = null;
 let pollTimer = null;
 
@@ -543,6 +544,7 @@ async function applyBridgeTransportSwitch(mode) {
           : 'Авто';
   el.transportSelect.disabled = true;
   el.reconnectBtn.disabled = true;
+  bridgeActionInFlight = true;
   showToast(`Переключаю туннель на ${label}...`);
   try {
     const resp = await fetch(`${getApiBase()}/api/transport`, {
@@ -581,6 +583,7 @@ async function applyBridgeTransportSwitch(mode) {
     showToast('Сначала запусти мост');
     return false;
   } finally {
+    bridgeActionInFlight = false;
     el.transportSelect.disabled = false;
     el.reconnectBtn.disabled = false;
   }
@@ -688,6 +691,7 @@ function bindEvents() {
   el.reconnectBtn.addEventListener('click', async () => {
     const prevLabel = el.reconnectBtn.textContent;
     el.reconnectBtn.disabled = true;
+    bridgeActionInFlight = true;
     el.reconnectBtn.textContent = 'Сброс...';
     el.bridgeDot.className = 'status-dot dot-warn';
     el.bridgeStateText.textContent = 'Переподключение WARP...';
@@ -725,6 +729,7 @@ function bindEvents() {
       renderBridgeStatus(null, false);
       showToast('Сначала запусти мост');
     } finally {
+      bridgeActionInFlight = false;
       el.reconnectBtn.textContent = prevLabel;
       el.reconnectBtn.disabled = false;
     }
@@ -908,11 +913,13 @@ async function init() {
 
   // Auto-refresh live bridge status every 2.5s while popup is open
   pollTimer = setInterval(() => {
-    pollBridgeStatus();
+    if (!bridgeActionInFlight) {
+      pollBridgeStatus();
+    }
   }, 2500);
 }
 
-window.addEventListener('unload', () => {
+window.addEventListener('pagehide', () => {
   if (pollTimer) clearInterval(pollTimer);
 });
 

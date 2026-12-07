@@ -23,11 +23,15 @@ export async function checkGitHubReleaseUpdate(githubUrl) {
 
   const apiUrl = `https://api.github.com/repos/${parsed.owner}/${parsed.repo}/releases/latest`;
   try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
     const resp = await fetch(apiUrl, {
       method: 'GET',
       headers: { Accept: 'application/vnd.github+json' },
       cache: 'no-store',
+      signal: controller.signal,
     });
+    clearTimeout(timer);
 
     if (resp.status === 404) {
       return {
