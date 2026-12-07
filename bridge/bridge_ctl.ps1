@@ -60,6 +60,7 @@ function Get-BridgeStatus {
 }
 
 function Stop-Bridge {
+    param([string]$ExtraDir = "")
     Write-Host "[PryWarp Bridge] Остановка фонового моста..." -ForegroundColor Yellow
     try {
         Invoke-RestMethod -Method Post -Uri "$ApiBase/api/stop" -TimeoutSec 2 | Out-Null
@@ -70,8 +71,17 @@ function Stop-Bridge {
         if (-not (Get-BridgeStatus)) { break }
     }
 
+    $dirsToClean = @($BridgeDir)
+    if ($ExtraDir -and ($ExtraDir -ne $BridgeDir)) {
+        $dirsToClean += $ExtraDir
+    }
     Get-CimInstance Win32_Process -Filter "Name='mihomo.exe' OR Name='usque.exe'" | Where-Object {
-        $_.ExecutablePath -like "$BridgeDir*"
+        $ep = $_.ExecutablePath
+        $matched = $false
+        foreach ($d in $dirsToClean) {
+            if ($ep -like "$d*") { $matched = $true; break }
+        }
+        $matched
     } | ForEach-Object {
         Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
     }
@@ -158,9 +168,9 @@ switch ($Action) {
         }
         if (Test-Path $LegacyLnk) { Remove-Item $LegacyLnk -Force }
         $existing = Get-BridgeStatus
-        if ($existing -and ($existing.install_dir -ne $BridgeDir -or $existing.bridge_version -ne "2.3.1")) {
+        if ($existing -and ($existing.install_dir -ne $BridgeDir -or $existing.bridge_version -ne "2.4.0")) {
             Write-Host "[PryWarp Bridge] Обнаружена предыдущая версия моста — обновляю на месте..." -ForegroundColor Cyan
-            Stop-Bridge
+            Stop-Bridge -ExtraDir ([string]$existing.install_dir)
         }
         Write-Host "[PryWarp Bridge] Автозапуск с Windows включён (без окон и трея)." -ForegroundColor Green
         $ok = Start-Bridge

@@ -166,6 +166,9 @@ export async function applyProxySettings(stateArg, options = {}) {
     const res = await probeLocalBridge(state);
     bridgeReachable = res.reachable;
   }
+  if (bridgeReachable) {
+    bridgeProbeMisses = 0;
+  }
 
   await updateBadge(state, bridgeReachable);
 
