@@ -19,6 +19,7 @@ import {
   lookupOfflineBundle,
   sanitizeDiscoveredHosts,
 } from '../src/shared/domain-bundles.js';
+import { DEFAULT_STATE } from '../src/shared/storage.js';
 
 // 1. Domain normalization & root extraction
 assert.equal(normalizeHostname('https://www.rutracker.org/forum/index.php'), 'www.rutracker.org');
@@ -235,5 +236,28 @@ assert.equal(sb4.FindProxyForURL('https://unrelated-site.cloudfront.net/file.js'
 assert.equal(sb4.FindProxyForURL('https://pexels.imgix.net/photo.jpg', 'pexels.imgix.net'), 'SOCKS5 127.0.0.1:10880');
 assert.equal(sb4.FindProxyForURL('https://other-site.imgix.net/photo.jpg', 'other-site.imgix.net'), 'DIRECT');
 assert.equal(sb4.FindProxyForURL('https://imgix.net/', 'imgix.net'), 'DIRECT');
+
+// 7. Default state starts with YouTube OFF; manual youtube.com rule auto-attaches full CDN bundle
+assert.equal(DEFAULT_STATE.youtubeEnabled, false);
+assert.equal(DEFAULT_STATE.customRules.length, 0);
+const ytRel = lookupOfflineBundle('youtube.com', extractRootDomain);
+assert.ok(ytRel.includes('googlevideo.com'));
+assert.ok(ytRel.includes('ytimg.com'));
+assert.ok(ytRel.includes('ggpht.com'));
+assert.ok(ytRel.includes('=youtubei.googleapis.com'));
+assert.ok(ytRel.includes('=yt3.googleusercontent.com'));
+const manualYtPac = buildPacScript({
+  ...DEFAULT_STATE,
+  customRules: [{ domain: 'youtube.com', includeSubdomains: true, enabled: true, relatedDomains: ytRel }],
+});
+const sb5 = {
+  isPlainHostName: (h) => !h.includes('.'),
+  dnsDomainIs: (h, suffix) => h.endsWith(suffix),
+};
+vm.createContext(sb5);
+vm.runInContext(manualYtPac, sb5);
+assert.equal(sb5.FindProxyForURL('https://rr1---sn-test.googlevideo.com/v', 'rr1---sn-test.googlevideo.com'), 'SOCKS5 127.0.0.1:10880');
+assert.equal(sb5.FindProxyForURL('https://youtubei.googleapis.com/api', 'youtubei.googleapis.com'), 'SOCKS5 127.0.0.1:10880');
+assert.equal(sb5.FindProxyForURL('https://fonts.googleapis.com/css', 'fonts.googleapis.com'), 'DIRECT');
 
 console.log(`ALL DOMAIN, BUNDLE (${BUNDLE_SERVICE_COUNT} SERVICES) & PAC UNIT TESTS PASSED`);

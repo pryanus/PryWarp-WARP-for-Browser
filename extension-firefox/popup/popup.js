@@ -42,8 +42,6 @@ const el = {
   addDomainForm: document.getElementById('addDomainForm'),
   domainInput: document.getElementById('domainInput'),
   domainHint: document.getElementById('domainHint'),
-  youtubeToggleBtn: document.getElementById('youtubeToggleBtn'),
-  youtubeStatusBadge: document.getElementById('youtubeStatusBadge'),
   routeModeCard: document.getElementById('routeModeCard'),
   routeModeTitle: document.getElementById('routeModeTitle'),
   routeModeDesc: document.getElementById('routeModeDesc'),
@@ -265,14 +263,9 @@ function renderCurrentTabAction() {
   el.currentSiteCard.hidden = false;
   el.currentDomainText.textContent = currentTabRootDomain;
 
-  const matched = findMatchingRule(currentTabRootDomain, currentState);
   const customMatch = (currentState.customRules || []).find((r) => r.domain === currentTabRootDomain);
 
-  if (matched?.preset === 'youtube') {
-    el.quickAddCurrentBtn.className = 'btn btn-outline';
-    el.quickAddCurrentBtn.disabled = true;
-    el.quickAddLabel.textContent = 'Уже в YouTube';
-  } else if (customMatch && customMatch.enabled) {
+  if (customMatch && customMatch.enabled) {
     el.quickAddCurrentBtn.className = 'btn btn-danger';
     el.quickAddCurrentBtn.disabled = false;
     el.quickAddLabel.textContent = 'Убрать';
@@ -329,17 +322,12 @@ function renderState() {
   el.routeModeTitle.textContent = routeAll ? 'Все сайты через WARP' : 'Только избранные сайты';
   el.routeModeDesc.textContent = routeAll
     ? 'Весь трафик браузера через WARP (кроме локальных адресов)'
-    : 'Через WARP идут YouTube и сайты из списка ниже';
+    : 'Через WARP идут только сайты из списка ниже';
   el.routeAllBtn.textContent = routeAll ? 'К избранным' : 'Ко всем сайтам';
   el.routeAllBtn.className = routeAll ? 'btn btn-success btn-compact' : 'btn btn-primary btn-compact';
   el.routeAllBtn.setAttribute('aria-pressed', String(routeAll));
 
-  el.youtubeToggleBtn.textContent = st.youtubeEnabled ? 'Выкл' : 'Вкл';
-  el.youtubeToggleBtn.setAttribute('aria-pressed', String(Boolean(st.youtubeEnabled)));
-  el.youtubeStatusBadge.textContent = st.youtubeEnabled ? 'В обходе' : 'Отключён';
-  el.youtubeStatusBadge.className = `state-text ${st.youtubeEnabled ? 'state-ok' : 'state-off'}`;
-
-  const activeGroups = (st.youtubeEnabled ? 1 : 0) + (st.customRules || []).filter((r) => r.enabled).length;
+  const activeGroups = (st.customRules || []).filter((r) => r.enabled).length;
   el.sitesCount.textContent = routeAll ? '(Все)' : `(${activeGroups})`;
 
   const parsedGh = parseGitHubRepoUrl(st.githubUrl);
@@ -668,16 +656,6 @@ function bindEvents() {
     }
   });
 
-  el.youtubeToggleBtn.addEventListener('click', async () => {
-    const nextVal = !currentState.youtubeEnabled;
-    const res = await sendBg({ type: 'SET_YOUTUBE_ENABLED', enabled: nextVal });
-    if (res?.ok) {
-      currentState = res.state;
-      renderState();
-      showToast(nextVal ? 'YouTube в обходе' : 'YouTube напрямую');
-    }
-  });
-
   el.retryBridgeBtn.addEventListener('click', async () => {
     el.retryBridgeBtn.disabled = true;
     showToast('Проверяю мост...');
@@ -770,7 +748,7 @@ function bindEvents() {
     const cleaned = extractRootDomain(raw) || normalizeHostname(raw);
     if (!cleaned) {
       el.domainHint.className = 'helper-text is-error';
-      el.domainHint.textContent = 'Введи корректный домен, например rutracker.org';
+      el.domainHint.textContent = 'Введи корректный домен, например twitch.tv';
       return;
     }
     el.domainHint.className = 'helper-text';
@@ -858,7 +836,6 @@ function bindEvents() {
     if (!currentState) return;
     const payload = {
       version: APP_VERSION,
-      youtubeEnabled: currentState.youtubeEnabled,
       customRules: currentState.customRules || [],
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
