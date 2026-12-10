@@ -30,16 +30,13 @@
     2. Включи "Режим разработчика" (переключатель вверху)
     3. Нажми "Загрузить распакованное расширение"
     4. Выбери папку:  extension-chromium
-    (В Brave работают обычные вкладки; приватное окно с Tor изолировано.)
 
   • Папка extension-firefox (движок Firefox / Gecko):
-    Подходит для: Mozilla Firefox, Tor Browser, Zen Browser,
-    LibreWolf, Waterfox, Floorp.
+    Подходит для: Mozilla Firefox, Zen Browser, LibreWolf,
+    Waterfox, Floorp.
     1. Открой  about:debugging#/runtime/this-firefox
     2. Нажми "Загрузить временное дополнение..."
     3. Выбери файл manifest.json внутри папки:  extension-firefox
-    (В Tor Browser работает до перезапуска; для не-WARP сайтов в
-     настройках расширения есть совместимость с цепочкой Tor.)
 
 Закрепи значок PryWarp на панели браузера:
   • Зелёные очки  = WARP активен и мост на связи
@@ -62,7 +59,7 @@
 
   • Внутри используется гибрид из двух открытых ядер (оба под MIT):
       1) Основной: MetaCubeX/mihomo (bridge\mihomo.exe) — быстрый
-         AmneziaWG 1.5 поверх Cloudflare WARP (3 профиля: hybrid,
+         UDP-туннель поверх Cloudflare WARP (3 профиля: hybrid,
          stun, bigjunk + пул из 8 проверенных узлов).
       2) Резервный: Diniboy1123/usque (bridge\usque.exe) — MASQUE HTTP/2
          по TCP:443 на случай нестабильного UDP в сети.
@@ -77,18 +74,4 @@
     (*.domain) и связанные CDN (Twitch стримы/VOD + 300+ сервисов).
     Кнопка "Ко всем сайтам" переключает маршрутизацию на весь внешний
     трафик браузера (кроме localhost и LAN).
-
-----------------------------------------------------------------------
-4. ЕСЛИ ОДНОВРЕМЕННО РАБОТАЕТ ZAPRET (winws.exe / winws2.exe)
-----------------------------------------------------------------------
-
-  Базовые списки zapret содержат адреса Cloudflare, что может
-  конфликтовать с туннелем WARP (рост пинга или переход на HTTP/2).
-  Добавь исключения в папку lists\ от zapret и перезапусти его:
-    • В list-exclude-user.txt:
-        cloudflareclient.com
-        consumer-masque.cloudflareclient.com
-    • В ipset-exclude-user.txt:
-        162.159.192.0/20
-        188.114.96.0/22
 ======================================================================
