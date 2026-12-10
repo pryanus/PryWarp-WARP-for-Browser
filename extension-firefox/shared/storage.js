@@ -9,7 +9,7 @@ export const STORAGE_KEY = 'warpBridgeState';
 export const DEFAULT_STATE = Object.freeze({
   enabled: true,
   routeAllSites: false,
-  youtubeEnabled: true,
+  youtubeEnabled: false,
   customRules: [],
   socksHost: '127.0.0.1',
   socksPort: 10880,
@@ -44,6 +44,7 @@ export async function loadState() {
   return {
     ...DEFAULT_STATE,
     ...stored,
+    youtubeEnabled: false,
     customRules: Array.isArray(stored.customRules) ? stored.customRules : [],
   };
 }

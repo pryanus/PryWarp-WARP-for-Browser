@@ -58,7 +58,7 @@
 
     <nav class="tab-strip" role="tablist" aria-label="Разделы">
       <button id="tabSites" class="tab-pill active" type="button" role="tab" aria-selected="true" aria-controls="panelSites">
-        Сайты <span id="sitesCount" class="tab-num tabular">(1)</span>
+        Сайты <span id="sitesCount" class="tab-num tabular">(0)</span>
       </button>
       <button id="tabSettings" class="tab-pill" type="button" role="tab" aria-selected="false" aria-controls="panelSettings">
         Настройки
@@ -74,7 +74,7 @@
         <div id="routeModeCard" class="card mode-card">
           <div class="mode-info">
             <span id="routeModeTitle" class="mode-title">Только избранные сайты</span>
-            <span id="routeModeDesc" class="field-caption">Через WARP идут YouTube и добавленные сайты</span>
+            <span id="routeModeDesc" class="field-caption">Через WARP идут только добавленные сайты</span>
           </div>
           <button id="routeAllBtn" class="btn btn-primary btn-compact" type="button" aria-pressed="false">Ко всем сайтам</button>
         </div>
@@ -95,7 +95,7 @@
               id="domainInput"
               class="input"
               type="text"
-              placeholder="Домен, например rutracker.org"
+              placeholder="Домен, например twitch.tv"
               autocomplete="off"
               spellcheck="false"
               aria-label="Домен для обхода"
@@ -104,17 +104,6 @@
           </div>
           <p id="domainHint" class="helper-text">Достаточно основного домена — все поддомены подключатся сами</p>
         </form>
-
-        <div class="card rule-card">
-          <div class="rule-body">
-            <div class="rule-head">
-              <span class="rule-title">YouTube</span>
-              <span id="youtubeStatusBadge" class="state-text state-ok">В обходе</span>
-            </div>
-            <p class="rule-domains">youtube.com · googlevideo.com · ytimg.com · ggpht.com (+3)</p>
-          </div>
-          <button id="youtubeToggleBtn" class="btn btn-outline btn-compact" type="button" aria-pressed="true">Выкл</button>
-        </div>
 
         <div id="customRulesList" class="rules-list"></div>
 

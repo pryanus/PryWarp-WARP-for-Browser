@@ -31,10 +31,9 @@ HTML_REPLACEMENTS = [
     ('aria-label="Состояние туннеля WARP"', 'aria-label="Состояние локального прокси"'),
     ('title="Переподключить WARP"', 'title="Переподключить локальный прокси"'),
     ("Запусти <span class=\"mono\">УСТАНОВИТЬ_МОСТ.cmd</span> из папки PryWarp", "Запусти локальный SOCKS5-мост PryWarp на ПК"),
-    ("Через WARP идут YouTube и добавленные сайты", "Через прокси идут YouTube и добавленные сайты"),
-    ('placeholder="Домен, например rutracker.org"', 'placeholder="Домен, например example.com"'),
+    ("Через WARP идут только добавленные сайты", "Через прокси идут только добавленные сайты"),
+    ('placeholder="Домен, например twitch.tv"', 'placeholder="Домен, например example.com"'),
     ('aria-label="Домен для обхода"', 'aria-label="Домен для маршрутизации"'),
-    ('<span id="youtubeStatusBadge" class="state-text state-ok">В обходе</span>', '<span id="youtubeStatusBadge" class="state-text state-ok">Через прокси</span>'),
     ('<h2 class="section-title">Туннель Cloudflare WARP</h2>', '<h2 class="section-title">Локальный прокси-мост</h2>'),
     ("PryWarp — WARP for Browser · v", "PryWarp — Local Proxy Router · v"),
     # Hide GitHub self-updater tab in store builds (stores manage updates themselves)
@@ -48,8 +47,7 @@ JS_POPUP_REPLACEMENTS = [
     ("`PryWarp — WARP for Browser · v${APP_VERSION}`", "`PryWarp — Local Proxy Router · v${APP_VERSION}`"),
     ("'Все сайты через WARP'", "'Все сайты через прокси'"),
     ("'Весь трафик браузера через WARP (кроме локальных адресов)'", "'Весь трафик браузера через прокси (кроме локальных адресов)'"),
-    ("'Через WARP идут YouTube и сайты из списка ниже'", "'Через прокси идут YouTube и сайты из списка ниже'"),
-    ("st.youtubeEnabled ? 'В обходе' : 'Отключён'", "st.youtubeEnabled ? 'Через прокси' : 'Отключён'"),
+    ("'Через WARP идут только сайты из списка ниже'", "'Через прокси идут только сайты из списка ниже'"),
     ("'Другое VPN-расширение перехватило управление прокси'", "'Другое расширение перехватило управление прокси'"),
     ("'Отключи другие VPN/прокси-расширения в браузере (например, VeePN), иначе браузер не даёт PryWarp управлять маршрутами'",
      "'Отключи другие прокси-расширения в браузере, иначе браузер не даёт PryWarp управлять маршрутами'"),
@@ -62,11 +60,10 @@ JS_POPUP_REPLACEMENTS = [
     ("nextEnabled ? 'Обход включён' : 'Обход выключен'", "nextEnabled ? 'Прокси включён' : 'Прокси выключен'"),
     ("nextAll ? 'Режим: все сайты через WARP' : 'Режим: только избранные сайты'",
      "nextAll ? 'Режим: все сайты через прокси' : 'Режим: только избранные сайты'"),
-    ("nextVal ? 'YouTube в обходе' : 'YouTube напрямую'", "nextVal ? 'YouTube через прокси' : 'YouTube напрямую'"),
     ("'Переподключение WARP...'", "'Переподключение моста...'"),
     ("`WARP переподключён${latText} — вкладка обновлена`", "`Прокси переподключён${latText} — вкладка обновлена`"),
     ("`WARP переподключён${latText}`", "`Прокси переподключён${latText}`"),
-    ("'Введи корректный домен, например rutracker.org'", "'Введи корректный домен, например example.com'"),
+    ("'Введи корректный домен, например twitch.tv'", "'Введи корректный домен, например example.com'"),
 ]
 
 JS_STORAGE_REPLACEMENTS = [
