@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "PryWarp — WARP for Browser",
   "version": "1.1.7",
-  "description": "Точечный обход YouTube и выбранных сайтов через локальный Cloudflare WARP SOCKS5 без влияния на остальной трафик.",
+  "description": "WARP для браузера: ускорение Twitch и выбранных сайтов в 1 клик через локальный Cloudflare WARP SOCKS5 без VPN-адаптера.",
   "browser_specific_settings": {
     "gecko": {
       "id": "prywarp@pryanick.dev",
