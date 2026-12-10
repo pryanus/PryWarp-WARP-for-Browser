@@ -185,7 +185,7 @@ def main() -> None:
         "manifest_version": 3,
         "name": "PryWarp — WARP for Browser",
         "version": APP_VERSION,
-        "description": "WARP для браузера: ускорение Twitch и выбранных сайтов в 1 клик через локальный Cloudflare WARP SOCKS5 без VPN-адаптера.",
+        "description": "WARP для браузера: выборочная маршрутизация Twitch и других сайтов через локальный Cloudflare WARP SOCKS5 без VPN-адаптера.",
         "icons": icons_green,
         "action": {
             "default_title": "PryWarp — WARP for Browser",
@@ -207,7 +207,7 @@ def main() -> None:
         "manifest_version": 3,
         "name": "PryWarp — WARP for Browser",
         "version": APP_VERSION,
-        "description": "WARP для браузера: ускорение Twitch и выбранных сайтов в 1 клик через локальный Cloudflare WARP SOCKS5 без VPN-адаптера.",
+        "description": "WARP для браузера: выборочная маршрутизация Twitch и других сайтов через локальный Cloudflare WARP SOCKS5 без VPN-адаптера.",
         "browser_specific_settings": {
             "gecko": {
                 "id": "prywarp@pryanick.dev",

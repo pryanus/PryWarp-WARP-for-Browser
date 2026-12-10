@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "PryWarp — WARP for Browser",
   "version": "1.1.7",
-  "description": "WARP для браузера: ускорение Twitch и выбранных сайтов в 1 клик через локальный Cloudflare WARP SOCKS5 без VPN-адаптера.",
+  "description": "WARP для браузера: выборочная маршрутизация Twitch и других сайтов через локальный Cloudflare WARP SOCKS5 без VPN-адаптера.",
   "icons": {
     "16": "icons/icon-16.png",
     "32": "icons/icon-32.png",
