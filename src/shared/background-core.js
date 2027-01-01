@@ -138,8 +138,7 @@ async function updateBadge(state, online = bridgeReachable) {
   const actionApi = extApi?.action || extApi?.browserAction;
   if (!actionApi) return;
   try {
-    const hasTargets = Boolean(state.routeAllSites || getActiveRules(state).length > 0);
-    const isActive = Boolean(state.enabled && hasTargets && online);
+    const isActive = Boolean(state.enabled && online);
     if (actionApi.setBadgeText) {
       await actionApi.setBadgeText({ text: '' });
     }
@@ -193,7 +192,7 @@ export async function applyProxySettings(stateArg, options = {}) {
   if (!state.enabled || !hasTargets || !bridgeReachable) {
     lastAppliedPacSig = '';
     await extApi.proxy.settings.clear({ scope: 'regular' });
-    if (state.enabled && hasTargets && !bridgeReachable) {
+    if (state.enabled && !bridgeReachable) {
       ensureFastProbeWhileOffline();
     } else {
       stopFastProbe();

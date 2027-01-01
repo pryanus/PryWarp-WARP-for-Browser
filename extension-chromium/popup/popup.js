@@ -9,7 +9,7 @@ import {
   normalizeHostname,
   parseGitHubRepoUrl,
 } from '../shared/domain-utils.js';
-import { APP_VERSION, extApi } from '../shared/storage.js';
+import { APP_VERSION, extApi, loadState } from '../shared/storage.js';
 
 const el = {
   versionBadge: document.getElementById('versionBadge'),
@@ -92,7 +92,12 @@ async function sendBg(message) {
   if (!extApi?.runtime?.sendMessage) {
     return { ok: false, error: 'Extension runtime unavailable' };
   }
-  return await extApi.runtime.sendMessage(message);
+  try {
+    const res = await extApi.runtime.sendMessage(message);
+    return res || { ok: false, error: 'Empty background response' };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Background message failed' };
+  }
 }
 
 function getApiBase() {
@@ -967,6 +972,8 @@ async function init() {
   if (res?.ok && res.state) {
     currentState = res.state;
     proxyConflict = Boolean(res.proxyControl?.conflict);
+  } else {
+    currentState = await loadState();
   }
   await detectCurrentTab();
   renderState();
