@@ -401,9 +401,13 @@ function renderBridgeStatus(data, reachable) {
   const coloPart = data.colo ? `${data.colo} · ` : '';
   const latencyPart = Number.isFinite(data.latency_ms) ? `${data.latency_ms} мс · ` : '';
 
-  if (data.state === 'online' && data.warp !== 'off') {
-    el.bridgeDot.className = currentState?.enabled ? 'status-dot dot-ok' : 'status-dot dot-err';
-    el.bridgeStateText.textContent = currentState?.enabled ? 'WARP работает' : 'WARP на паузе';
+  if (!currentState?.enabled) {
+    el.bridgeDot.className = 'status-dot dot-err';
+    el.bridgeStateText.textContent = 'WARP выключен';
+    el.bridgeMeta.textContent = 'Браузер идёт напрямую';
+  } else if (data.state === 'online' && data.warp !== 'off') {
+    el.bridgeDot.className = 'status-dot dot-ok';
+    el.bridgeStateText.textContent = 'WARP работает';
     el.bridgeMeta.textContent = `${coloPart}${transportLabel} · ${latencyPart}${data.socks_host}:${data.socks_port}`;
   } else if (data.state === 'connecting' || data.state === 'reconnecting' || data.state === 'starting') {
     el.bridgeDot.className = 'status-dot dot-warn';
