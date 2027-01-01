@@ -58,6 +58,7 @@ const el = {
   updateIntervalSelect: document.getElementById('updateIntervalSelect'),
 
   transportSelect: document.getElementById('transportSelect'),
+  customEndpointInput: document.getElementById('customEndpointInput'),
   socksPortInput: document.getElementById('socksPortInput'),
   apiPortInput: document.getElementById('apiPortInput'),
   torPassthroughCheckbox: document.getElementById('torPassthroughCheckbox'),
@@ -339,6 +340,9 @@ function renderState() {
   el.autoUpdateCheckbox.checked = Boolean(st.autoUpdateCheck);
   el.updateIntervalSelect.value = String(st.autoUpdateIntervalHours || 24);
   el.transportSelect.value = st.transportMode || 'auto';
+  if (document.activeElement !== el.customEndpointInput) {
+    el.customEndpointInput.value = st.customEndpoint || '';
+  }
   el.socksPortInput.value = String(st.socksPort || 10880);
   el.apiPortInput.value = String(st.apiPort || 10881);
   el.torPassthroughCheckbox.checked = Boolean(st.torFriendlyPassthrough);
@@ -577,6 +581,72 @@ async function applyBridgeTransportSwitch(mode) {
   }
 }
 
+function isValidCustomEndpoint(raw) {
+  const val = String(raw || '').trim();
+  if (!val) return true;
+  if (val.length > 260 || /[\s"'\\#;]/.test(val)) return false;
+  let host = '';
+  let portStr = '';
+  if (val.startsWith('[')) {
+    const end = val.indexOf(']');
+    if (end <= 1 || val[end + 1] !== ':') return false;
+    host = val.slice(1, end).trim();
+    portStr = val.slice(end + 2).trim();
+    if (!/^[0-9a-fA-F:]+$/.test(host) || !host.includes(':')) return false;
+  } else {
+    const parts = val.split(':');
+    if (parts.length !== 2) return false;
+    host = parts[0].trim();
+    portStr = parts[1].trim();
+    if (!host || !host.includes('.') || !/^[a-zA-Z0-9.-]+$/.test(host)) return false;
+  }
+  if (!/^\d{1,5}$/.test(portStr)) return false;
+  const port = Number(portStr);
+  return port >= 1 && port <= 65535;
+}
+
+async function applyBridgeCustomEndpoint(endpoint) {
+  bridgeActionInFlight = true;
+  el.saveSettingsBtn.disabled = true;
+  el.reconnectBtn.disabled = true;
+  el.bridgeDot.className = 'status-dot dot-warn';
+  el.bridgeStateText.textContent = endpoint ? 'Подключение к эндпоинту...' : 'Переключение на авто-пул...';
+  showToast(endpoint ? `Применяю ${endpoint}...` : 'Возвращаю авто-пул...');
+  try {
+    const resp = await fetch(`${getApiBase()}/api/endpoint`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ endpoint }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      showToast(data?.error || 'Ошибка настройки эндпоинта');
+      return false;
+    }
+    renderBridgeStatus(data, true);
+    const readyData =
+      data.state === 'online' && data.warp !== 'off'
+        ? data
+        : await waitForBridgeOnline(12000);
+    if (readyData && readyData.state === 'online') {
+      await sendBg({ type: 'SYNC_BRIDGE_PROXY', reachable: true, force: true });
+      const reloaded = await reloadActiveTabIfProxied();
+      const baseMsg = endpoint ? `Эндпоинт ${endpoint} активен` : 'Включён авто-пул эндпоинтов';
+      showToast(reloaded ? `${baseMsg} — вкладка обновлена` : baseMsg);
+      return true;
+    }
+    showToast(endpoint ? 'Эндпоинт применён, подключаюсь...' : 'Авто-пул включён, подключаюсь...');
+    return true;
+  } catch {
+    showToast('Сохранено (применится после запуска моста)');
+    return false;
+  } finally {
+    bridgeActionInFlight = false;
+    el.saveSettingsBtn.disabled = false;
+    el.reconnectBtn.disabled = false;
+  }
+}
+
 async function saveAllSettings(toastMsg = 'Сохранено') {
   const rawGithub = el.githubUrlInput.value.trim();
   if (rawGithub && !parseGitHubRepoUrl(rawGithub)) {
@@ -585,12 +655,21 @@ async function saveAllSettings(toastMsg = 'Сохранено') {
     return false;
   }
 
+  const rawEndpoint = el.customEndpointInput.value.trim();
+  if (!isValidCustomEndpoint(rawEndpoint)) {
+    showToast('Формат эндпоинта: host:port (напр. 188.114.96.7:500)');
+    el.customEndpointInput.focus();
+    return false;
+  }
+
   const prevTransport = currentState?.transportMode || 'auto';
+  const prevEndpoint = currentState?.customEndpoint || '';
   const nextSettings = {
     githubUrl: rawGithub ? parseGitHubRepoUrl(rawGithub).cleanUrl : '',
     autoUpdateCheck: el.autoUpdateCheckbox.checked,
     autoUpdateIntervalHours: Number(el.updateIntervalSelect.value) || 24,
     transportMode: el.transportSelect.value,
+    customEndpoint: rawEndpoint,
     socksPort: Number(el.socksPortInput.value) || 10880,
     apiPort: Number(el.apiPortInput.value) || 10881,
     torFriendlyPassthrough: el.torPassthroughCheckbox.checked,
@@ -602,7 +681,12 @@ async function saveAllSettings(toastMsg = 'Сохранено') {
     proxyConflict = Boolean(res.proxyControl?.conflict);
     renderState();
 
-    if (nextSettings.transportMode !== prevTransport) {
+    if (nextSettings.customEndpoint !== prevEndpoint) {
+      await applyBridgeCustomEndpoint(nextSettings.customEndpoint);
+      if (nextSettings.transportMode !== prevTransport) {
+        await applyBridgeTransportSwitch(nextSettings.transportMode);
+      }
+    } else if (nextSettings.transportMode !== prevTransport) {
       await applyBridgeTransportSwitch(nextSettings.transportMode);
     } else {
       showToast(toastMsg);

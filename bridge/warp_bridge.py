@@ -49,18 +49,18 @@ WARP_CONFIG = BRIDGE_DIR / "config.json"
 SETTINGS_FILE = BRIDGE_DIR / "bridge_settings.json"
 LOG_FILE = BRIDGE_DIR / "bridge.log"
 
-BRIDGE_VERSION = "2.4.0"
+BRIDGE_VERSION = "2.5.0"
 
-# Verified high-speed Cloudflare WARP AmneziaWG endpoints across 5 subnets & 5 non-2408 UDP ports
+# Verified high-speed Cloudflare WARP AmneziaWG endpoints across 6 subnets & 5 non-2408 UDP ports
 AWG_ENDPOINTS: Tuple[Tuple[str, int], ...] = (
-    ("162.159.192.8", 500),
-    ("162.159.195.2", 500),
-    ("188.114.99.224", 1002),
-    ("188.114.97.170", 854),
+    ("188.114.96.7", 500),
     ("188.114.98.224", 939),
-    ("162.159.195.15", 894),
+    ("162.159.195.10", 1002),
+    ("188.114.99.224", 1002),
+    ("162.159.192.8", 500),
+    ("188.114.99.1", 854),
+    ("188.114.97.170", 854),
     ("188.114.97.1", 894),
-    ("162.159.192.1", 894),
 )
 
 # Multi-profile AmneziaWG 1.5 CPS obfuscation presets (auto-rotated if ISP/DPI filters one signature)
@@ -112,7 +112,56 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "quarantine_sec": 600,
     "mtu": 1280,
     "dns_servers": ["1.1.1.1", "1.0.0.1"],
+    "custom_endpoint": "",
 }
+
+_CUSTOM_EP_HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$", re.IGNORECASE)
+
+
+def parse_custom_endpoint(raw: Any) -> Optional[Tuple[str, int]]:
+    if not isinstance(raw, str):
+        return None
+    val = raw.strip()
+    if not val or len(val) > 260 or any(ch.isspace() or ch in "\"'\\#;\r\n\t" for ch in val):
+        return None
+    host = ""
+    port_str = ""
+    if val.startswith("["):
+        end_br = val.find("]")
+        if end_br <= 1 or end_br + 2 > len(val) or val[end_br + 1] != ":":
+            return None
+        host = val[1:end_br].strip()
+        port_str = val[end_br + 2 :].strip()
+        try:
+            socket.inet_pton(socket.AF_INET6, host)
+        except OSError:
+            return None
+    else:
+        if val.count(":") != 1:
+            return None
+        host, port_str = val.split(":", 1)
+        host = host.strip().lower()
+        port_str = port_str.strip()
+        if not host:
+            return None
+        is_ipv4 = False
+        try:
+            socket.inet_pton(socket.AF_INET, host)
+            is_ipv4 = True
+        except OSError:
+            is_ipv4 = False
+        if not is_ipv4 and (not _CUSTOM_EP_HOST_RE.match(host) or "." not in host):
+            return None
+    if not port_str.isdigit():
+        return None
+    port = int(port_str)
+    if port < 1 or port > 65535:
+        return None
+    return host, port
+
+
+def format_custom_endpoint(host: str, port: int) -> str:
+    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
 
 _LOG_LOCK = threading.Lock()
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -182,6 +231,8 @@ def load_settings() -> Dict[str, Any]:
             data["recovery_retry_sec"] = 300
     except Exception:
         data["recovery_retry_sec"] = 300
+    parsed_ep = parse_custom_endpoint(data.get("custom_endpoint", ""))
+    data["custom_endpoint"] = format_custom_endpoint(parsed_ep[0], parsed_ep[1]) if parsed_ep else ""
     return data
 
 
@@ -489,13 +540,17 @@ def write_mihomo_runtime_yaml(
     ctrl_port: Optional[int] = None,
     ctrl_secret: str = "",
     awg_profile: Optional[Dict[str, Any]] = None,
+    custom_endpoint: Optional[Tuple[str, int]] = None,
 ) -> Tuple[Path, List[Tuple[str, int]]]:
-    n = len(AWG_ENDPOINTS)
-    ordered = [AWG_ENDPOINTS[(endpoint_offset + i) % n] for i in range(n)]
-    excluded = excluded_endpoints or set()
-    active_pool = [(srv, port) for (srv, port) in ordered if f"{srv}:{port}" not in excluded]
-    if len(active_pool) < 2:
-        active_pool = ordered
+    if custom_endpoint is not None:
+        active_pool = [custom_endpoint]
+    else:
+        n = len(AWG_ENDPOINTS)
+        ordered = [AWG_ENDPOINTS[(endpoint_offset + i) % n] for i in range(n)]
+        excluded = excluded_endpoints or set()
+        active_pool = [(srv, port) for (srv, port) in ordered if f"{srv}:{port}" not in excluded]
+        if len(active_pool) < 2:
+            active_pool = ordered
 
     prof = awg_profile or AWG_PROFILES[0]
     jc = int(prof.get("jc", 7))
@@ -507,7 +562,20 @@ def write_mihomo_runtime_yaml(
     i2_line = f'      i2: "{i2_val}"\n' if i2_val else ""
 
     reserved = account.get("reserved") or [0, 0, 0]
-    dns_yaml = ", ".join(str(d) for d in dns_servers)
+    # Keep fast UDP DNS first, add TCP fallback strictly inside the encrypted WireGuard tunnel
+    # so brief UDP drops never trigger false DNS failures; never touches Windows system DNS.
+    dns_entries: List[str] = []
+    for raw_d in dns_servers:
+        d = str(raw_d).strip()
+        if d and d not in dns_entries:
+            dns_entries.append(d)
+    for raw_d in dns_servers:
+        d = str(raw_d).strip()
+        if d and "://" not in d:
+            tcp_d = f"tcp://{d}"
+            if tcp_d not in dns_entries:
+                dns_entries.append(tcp_d)
+    dns_yaml = ", ".join(dns_entries)
     ip4 = str(account["ip4"]).split("/")[0]
     ip6 = str(account.get("ip6") or "").split("/")[0]
     ipv6_line = f"    ipv6: {ip6}\n    ip-version: ipv6-prefer\n" if ip6 else ""
@@ -515,12 +583,13 @@ def write_mihomo_runtime_yaml(
     proxies_blocks: List[str] = []
     proxy_names: List[str] = []
     for srv, port in active_pool:
-        pname = f"WARP-{srv}:{port}"
+        ep_label = format_custom_endpoint(srv, port)
+        pname = f"WARP-{ep_label}"
         proxy_names.append(pname)
         proxies_blocks.append(
             f'  - name: "{pname}"\n'
             f"    type: wireguard\n"
-            f"    server: {srv}\n"
+            f'    server: "{srv}"\n'
             f"    port: {port}\n"
             f"    ip: {ip4}\n"
             f"{ipv6_line}"
@@ -574,7 +643,7 @@ def write_mihomo_runtime_yaml(
         f"    expected-status: 204\n"
         f"    interval: 180\n"
         f"    timeout: 6000\n"
-        f"    max-failed-times: 2\n"
+        f"    max-failed-times: 8\n"
         f"    tolerance: 350\n"
         f"    lazy: false\n"
         f"    proxies:\n"
@@ -857,6 +926,9 @@ class WarpSupervisor:
         return None
 
     def _quarantine_current_awg_locked(self, now: float, reason: str) -> str:
+        custom_ep = parse_custom_endpoint(self.settings.get("custom_endpoint", ""))
+        if custom_ep:
+            return format_custom_endpoint(custom_ep[0], custom_ep[1])
         bad_ep = self.active_awg_endpoint or f"{AWG_ENDPOINTS[self.awg_endpoint_idx % len(AWG_ENDPOINTS)][0]}:{AWG_ENDPOINTS[self.awg_endpoint_idx % len(AWG_ENDPOINTS)][1]}"
         q_sec = max(120, int(self.settings.get("quarantine_sec", 600)))
         self.quarantined_endpoints[bad_ep] = now + q_sec
@@ -1022,6 +1094,7 @@ class WarpSupervisor:
             ctrl_port = _pick_free_local_port()
             ctrl_secret = secrets.token_hex(16)
             awg_prof = AWG_PROFILES[self.awg_profile_idx % len(AWG_PROFILES)]
+            custom_ep = parse_custom_endpoint(self.settings.get("custom_endpoint", ""))
             cfg_path, active_pool = write_mihomo_runtime_yaml(
                 account=account,
                 socks_host=socks_host,
@@ -1033,16 +1106,18 @@ class WarpSupervisor:
                 ctrl_port=ctrl_port,
                 ctrl_secret=ctrl_secret,
                 awg_profile=awg_prof,
+                custom_endpoint=custom_ep,
             )
             self.mihomo_ctrl_port = ctrl_port
             self.mihomo_ctrl_secret = ctrl_secret
             primary_ep = active_pool[0]
-            self.active_awg_endpoint = f"{primary_ep[0]}:{primary_ep[1]}"
+            self.active_awg_endpoint = format_custom_endpoint(primary_ep[0], primary_ep[1])
             cmd = [str(MIHOMO_EXE), "-d", str(BRIDGE_DIR), "-f", str(cfg_path)]
             tag = "mihomo"
             engine = "mihomo"
+            pool_desc = "custom" if custom_ep else f"pool={len(active_pool)}/{len(AWG_ENDPOINTS)}"
             log_line(
-                f"Starting mihomo AmneziaWG (profile={awg_prof['name']}, primary={primary_ep[0]}:{primary_ep[1]}, pool={len(active_pool)}/{len(AWG_ENDPOINTS)}, mtu={mtu}) "
+                f"Starting mihomo AmneziaWG (profile={awg_prof['name']}, primary={self.active_awg_endpoint}, {pool_desc}, mtu={mtu}) "
                 f"on {socks_host}:{socks_port}"
             )
         else:
@@ -1170,7 +1245,8 @@ class WarpSupervisor:
                 target = self._resolve_initial_transport(mode)
                 # Manual Reset quarantines the current active endpoint so mihomo switches to a fresh one
                 if target == "awg":
-                    self._quarantine_current_awg_locked(time.time(), "manual reset")
+                    if not parse_custom_endpoint(self.settings.get("custom_endpoint", "")):
+                        self._quarantine_current_awg_locked(time.time(), "manual reset")
                     if self.state != "online":
                         self.awg_profile_idx = (self.awg_profile_idx + 1) % len(AWG_PROFILES)
                 elif target == "quic":
@@ -1203,6 +1279,36 @@ class WarpSupervisor:
         if restart_needed:
             return self.reconnect(force_transport=target, wait=False)
         return self.get_status()
+
+    def set_custom_endpoint(self, raw_endpoint: str) -> Tuple[bool, Dict[str, Any]]:
+        cleaned = str(raw_endpoint or "").strip()
+        if cleaned:
+            parsed = parse_custom_endpoint(cleaned)
+            if not parsed:
+                return False, {
+                    "ok": False,
+                    "error": "Укажи host:port, например 188.114.96.7:500 или nl.example.com:4500",
+                }
+            normalized = format_custom_endpoint(parsed[0], parsed[1])
+        else:
+            normalized = ""
+
+        restart_needed = False
+        target = self.active_transport
+        with self.lock:
+            prev = self.settings.get("custom_endpoint", "")
+            self.settings["custom_endpoint"] = normalized
+            save_settings(self.settings)
+            if prev != normalized:
+                self.quarantined_endpoints.clear()
+                mode = self.settings.get("transport_mode", "auto")
+                target = self._resolve_initial_transport(mode)
+                if target == "awg":
+                    restart_needed = True
+                    log_line(f"Custom WARP endpoint updated: {normalized or 'auto-pool'}")
+        if restart_needed:
+            return True, self.reconnect(force_transport="awg", wait=False)
+        return True, self.get_status()
 
     def run_probe(self) -> bool:
         with self.lock:
@@ -1469,6 +1575,7 @@ class WarpSupervisor:
                 "awg_profile": AWG_PROFILES[self.awg_profile_idx % len(AWG_PROFILES)]["name"],
                 "mtu": int(self.settings.get("mtu", 1280)),
                 "endpoint": ep_str,
+                "custom_endpoint": self.settings.get("custom_endpoint", ""),
                 "socks_host": self.settings["socks_host"],
                 "socks_port": int(self.settings["socks_port"]),
                 "api_port": int(self.settings["api_port"]),
@@ -1831,6 +1938,10 @@ def make_handler(supervisor: WarpSupervisor, shutdown_cb):
                     return
                 st = supervisor.set_transport_mode(mode)
                 self._send_json(200, st)
+            elif self.path == "/api/endpoint":
+                raw_ep = body.get("endpoint", "") if isinstance(body, dict) else ""
+                ok_ep, res = supervisor.set_custom_endpoint(str(raw_ep or ""))
+                self._send_json(200 if ok_ep else 400, res)
             elif self.path == "/api/probe":
                 supervisor.run_probe()
                 self._send_json(200, supervisor.get_status())

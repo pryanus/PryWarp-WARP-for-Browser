@@ -22,7 +22,7 @@ ICONS_DIR = SRC / "icons"
 DIST_CHROMIUM = ROOT / "extension-chromium"
 DIST_FIREFOX = ROOT / "extension-firefox"
 
-APP_VERSION = "1.1.7"
+APP_VERSION = "1.1.8"
 
 
 def _png_chunk(tag: bytes, data: bytes) -> bytes:

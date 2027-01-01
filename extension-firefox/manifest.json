@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "PryWarp — WARP for Browser",
-  "version": "1.1.7",
+  "version": "1.1.8",
   "description": "WARP для браузера: выборочная маршрутизация Twitch и других сайтов через локальный Cloudflare WARP SOCKS5 без VPN-адаптера.",
   "browser_specific_settings": {
     "gecko": {

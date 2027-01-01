@@ -3,7 +3,7 @@
  * Supports Chrome, Yandex, Opera, Edge, Brave, Vivaldi, Firefox, and Tor Browser.
  */
 
-export const APP_VERSION = '1.1.7';
+export const APP_VERSION = '1.1.8';
 export const STORAGE_KEY = 'warpBridgeState';
 
 export const DEFAULT_STATE = Object.freeze({
@@ -15,6 +15,7 @@ export const DEFAULT_STATE = Object.freeze({
   socksPort: 10880,
   apiPort: 10881,
   transportMode: 'auto', // "auto" | "awg" | "http2" | "quic"
+  customEndpoint: '',
   torFriendlyPassthrough: false,
   githubUrl: 'https://github.com/pryanus/PryWarp-WARP-for-Browser',
   autoUpdateCheck: false,

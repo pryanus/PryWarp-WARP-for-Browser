@@ -521,6 +521,9 @@ async function handleMessage(message) {
       if (['auto', 'awg', 'http2', 'quic'].includes(message.settings?.transportMode)) {
         allowed.transportMode = message.settings.transportMode;
       }
+      if (typeof message.settings?.customEndpoint === 'string') {
+        allowed.customEndpoint = message.settings.customEndpoint.trim();
+      }
       if (typeof message.settings?.torFriendlyPassthrough === 'boolean') {
         allowed.torFriendlyPassthrough = message.settings.torFriendlyPassthrough;
       }

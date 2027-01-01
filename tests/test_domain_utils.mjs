@@ -260,4 +260,14 @@ assert.equal(sb5.FindProxyForURL('https://rr1---sn-test.googlevideo.com/v', 'rr1
 assert.equal(sb5.FindProxyForURL('https://youtubei.googleapis.com/api', 'youtubei.googleapis.com'), 'SOCKS5 127.0.0.1:10880');
 assert.equal(sb5.FindProxyForURL('https://fonts.googleapis.com/css', 'fonts.googleapis.com'), 'DIRECT');
 
+// 8. v1.1.8 bundles: Instagram Meta auth domains & Google Flow Music
+const igRel = lookupOfflineBundle('instagram.com', extractRootDomain);
+assert.ok(igRel.includes('meta.com'), 'Instagram bundle missing meta.com');
+assert.ok(igRel.includes('=graph.facebook.com'), 'Instagram bundle missing =graph.facebook.com');
+assert.ok(igRel.includes('=connect.facebook.net'), 'Instagram bundle missing =connect.facebook.net');
+const flowRel = lookupOfflineBundle('flowmusic.app', extractRootDomain);
+assert.ok(flowRel.includes('producer.ai'), 'Flow Music bundle missing producer.ai');
+assert.ok(flowRel.includes('flow.google.com'), 'Flow Music bundle missing flow.google.com');
+assert.ok(flowRel.includes('labs.google'), 'Flow Music bundle missing labs.google');
+
 console.log(`ALL DOMAIN, BUNDLE (${BUNDLE_SERVICE_COUNT} SERVICES) & PAC UNIT TESTS PASSED`);
