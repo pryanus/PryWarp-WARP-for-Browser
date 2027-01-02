@@ -121,8 +121,11 @@ _CUSTOM_EP_HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$", re.
 def parse_custom_endpoint(raw: Any) -> Optional[Tuple[str, int]]:
     if not isinstance(raw, str):
         return None
-    val = raw.strip()
-    if not val or len(val) > 260 or any(ch.isspace() or ch in "\"'\\#;\r\n\t" for ch in val):
+    val = re.sub(r"^\s*endpoint\s*=\s*", "", raw, flags=re.IGNORECASE).strip()
+    if not val or len(val) > 260 or any(ch in "\"'\\#;\r\n\t" for ch in val):
+        return None
+    val = re.sub(r"\s*:\s*", ":", val)
+    if any(ch.isspace() for ch in val):
         return None
     host = ""
     port_str = ""

@@ -130,15 +130,18 @@
 
           <div class="field-block">
             <label class="field-label" for="customEndpointInput">Свой эндпоинт WARP (необязательно)</label>
-            <input
-              id="customEndpointInput"
-              class="input mono"
-              type="text"
-              placeholder="Авто-пул (или host:port, напр. 188.114.96.7:500)"
-              autocomplete="off"
-              spellcheck="false"
-            >
-            <p class="helper-text">Оставь пустым для автоподбора из встроенного пула</p>
+            <div class="input-row">
+              <input
+                id="customEndpointInput"
+                class="input mono"
+                type="text"
+                placeholder="Авто-пул (или host:port)"
+                autocomplete="off"
+                spellcheck="false"
+              >
+              <button id="applyEndpointBtn" class="btn btn-primary" type="button">Применить</button>
+            </div>
+            <p id="endpointHint" class="helper-text">Оставь пустым для автоподбора из встроенного пула</p>
           </div>
 
           <div class="two-col">

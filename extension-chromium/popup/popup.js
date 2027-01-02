@@ -59,6 +59,8 @@ const el = {
 
   transportSelect: document.getElementById('transportSelect'),
   customEndpointInput: document.getElementById('customEndpointInput'),
+  applyEndpointBtn: document.getElementById('applyEndpointBtn'),
+  endpointHint: document.getElementById('endpointHint'),
   socksPortInput: document.getElementById('socksPortInput'),
   apiPortInput: document.getElementById('apiPortInput'),
   torPassthroughCheckbox: document.getElementById('torPassthroughCheckbox'),
@@ -76,9 +78,11 @@ let proxyConflict = false;
 let currentTabRootDomain = null;
 let currentTabId = null;
 let lastBridgeReachable = null;
+let lastBridgeCustomEndpoint = null;
 let bridgeActionInFlight = false;
 let toastTimer = null;
 let pollTimer = null;
+let endpointAutoSaveTimer = null;
 
 function showToast(text) {
   el.toastText.textContent = text;
@@ -348,6 +352,11 @@ function renderState() {
   if (document.activeElement !== el.customEndpointInput) {
     el.customEndpointInput.value = st.customEndpoint || '';
   }
+  if (el.endpointHint && !el.endpointHint.classList.contains('is-error')) {
+    el.endpointHint.textContent = st.customEndpoint
+      ? `Сохранён свой эндпоинт: ${st.customEndpoint}`
+      : 'Оставь пустым для автоподбора из встроенного пула';
+  }
   el.socksPortInput.value = String(st.socksPort || 10880);
   el.apiPortInput.value = String(st.apiPort || 10881);
   el.torPassthroughCheckbox.checked = Boolean(st.torFriendlyPassthrough);
@@ -383,6 +392,16 @@ function renderBridgeStatus(data, reachable) {
   el.statusActions.hidden = false;
   el.offlineActions.hidden = true;
   el.bridgeOfflineHint.hidden = true;
+  if (typeof data.custom_endpoint === 'string') {
+    lastBridgeCustomEndpoint = data.custom_endpoint;
+    if (
+      data.custom_endpoint &&
+      !currentState?.customEndpoint &&
+      document.activeElement !== el.customEndpointInput
+    ) {
+      el.customEndpointInput.value = data.custom_endpoint;
+    }
+  }
   if (
     data.transport_mode &&
     ['auto', 'awg', 'http2', 'quic'].includes(data.transport_mode) &&
@@ -590,8 +609,15 @@ async function applyBridgeTransportSwitch(mode) {
   }
 }
 
+function normalizeCustomEndpointInput(raw) {
+  return String(raw || '')
+    .replace(/^\s*endpoint\s*=\s*/i, '')
+    .trim()
+    .replace(/\s*:\s*/g, ':');
+}
+
 function isValidCustomEndpoint(raw) {
-  const val = String(raw || '').trim();
+  const val = normalizeCustomEndpointInput(raw);
   if (!val) return true;
   if (val.length > 260 || /[\s"'\\#;]/.test(val)) return false;
   let host = '';
@@ -617,6 +643,7 @@ function isValidCustomEndpoint(raw) {
 async function applyBridgeCustomEndpoint(endpoint) {
   bridgeActionInFlight = true;
   el.saveSettingsBtn.disabled = true;
+  if (el.applyEndpointBtn) el.applyEndpointBtn.disabled = true;
   el.reconnectBtn.disabled = true;
   el.bridgeDot.className = 'status-dot dot-warn';
   el.bridgeStateText.textContent = endpoint ? 'Подключение к эндпоинту...' : 'Переключение на авто-пул...';
@@ -629,8 +656,23 @@ async function applyBridgeCustomEndpoint(endpoint) {
     });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) {
-      showToast(data?.error || 'Ошибка настройки эндпоинта');
+      const errMsg =
+        resp.status === 404
+          ? 'Обнови мост: запусти УСТАНОВИТЬ_МОСТ.cmd'
+          : data?.error || 'Ошибка настройки эндпоинта';
+      if (el.endpointHint) {
+        el.endpointHint.className = 'helper-text is-error';
+        el.endpointHint.textContent = errMsg;
+      }
+      showToast(errMsg);
       return false;
+    }
+    lastBridgeCustomEndpoint = typeof data.custom_endpoint === 'string' ? data.custom_endpoint : endpoint;
+    if (el.endpointHint) {
+      el.endpointHint.className = 'helper-text';
+      el.endpointHint.textContent = endpoint
+        ? `Активен свой эндпоинт: ${endpoint}`
+        : 'Оставь пустым для автоподбора из встроенного пула';
     }
     renderBridgeStatus(data, true);
     const readyData =
@@ -647,13 +689,52 @@ async function applyBridgeCustomEndpoint(endpoint) {
     showToast(endpoint ? 'Эндпоинт применён, подключаюсь...' : 'Авто-пул включён, подключаюсь...');
     return true;
   } catch {
+    if (el.endpointHint) {
+      el.endpointHint.className = 'helper-text';
+      el.endpointHint.textContent = endpoint
+        ? `Сохранено (${endpoint}) — применится после запуска моста`
+        : 'Оставь пустым для автоподбора из встроенного пула';
+    }
     showToast('Сохранено (применится после запуска моста)');
     return false;
   } finally {
     bridgeActionInFlight = false;
     el.saveSettingsBtn.disabled = false;
+    if (el.applyEndpointBtn) el.applyEndpointBtn.disabled = false;
     el.reconnectBtn.disabled = false;
   }
+}
+
+async function saveAndApplyCustomEndpoint() {
+  if (bridgeActionInFlight) return false;
+  const cleaned = normalizeCustomEndpointInput(el.customEndpointInput.value);
+  if (!isValidCustomEndpoint(cleaned)) {
+    const errMsg = 'Формат: host:port (напр. 188.114.96.7:500 или nl.example.com:4500)';
+    if (el.endpointHint) {
+      el.endpointHint.className = 'helper-text is-error';
+      el.endpointHint.textContent = errMsg;
+    }
+    showToast('Неверный формат host:port');
+    el.customEndpointInput.focus();
+    return false;
+  }
+  if (el.endpointHint) {
+    el.endpointHint.className = 'helper-text';
+  }
+  el.customEndpointInput.value = cleaned;
+
+  const res = await sendBg({
+    type: 'UPDATE_SETTINGS',
+    settings: { customEndpoint: cleaned },
+  });
+  if (res?.ok) {
+    currentState = res.state;
+    proxyConflict = Boolean(res.proxyControl?.conflict);
+    renderState();
+  } else {
+    currentState = { ...(currentState || {}), customEndpoint: cleaned };
+  }
+  return await applyBridgeCustomEndpoint(cleaned);
 }
 
 async function saveAllSettings(toastMsg = 'Сохранено') {
@@ -664,12 +745,20 @@ async function saveAllSettings(toastMsg = 'Сохранено') {
     return false;
   }
 
-  const rawEndpoint = el.customEndpointInput.value.trim();
+  const rawEndpoint = normalizeCustomEndpointInput(el.customEndpointInput.value);
   if (!isValidCustomEndpoint(rawEndpoint)) {
+    if (el.endpointHint) {
+      el.endpointHint.className = 'helper-text is-error';
+      el.endpointHint.textContent = 'Формат: host:port (напр. 188.114.96.7:500)';
+    }
     showToast('Формат эндпоинта: host:port (напр. 188.114.96.7:500)');
     el.customEndpointInput.focus();
     return false;
   }
+  if (el.endpointHint) {
+    el.endpointHint.className = 'helper-text';
+  }
+  el.customEndpointInput.value = rawEndpoint;
 
   const prevTransport = currentState?.transportMode || 'auto';
   const prevEndpoint = currentState?.customEndpoint || '';
@@ -690,7 +779,10 @@ async function saveAllSettings(toastMsg = 'Сохранено') {
     proxyConflict = Boolean(res.proxyControl?.conflict);
     renderState();
 
-    if (nextSettings.customEndpoint !== prevEndpoint) {
+    const needEndpointSync =
+      nextSettings.customEndpoint !== prevEndpoint ||
+      (lastBridgeCustomEndpoint !== null && nextSettings.customEndpoint !== lastBridgeCustomEndpoint);
+    if (needEndpointSync) {
       await applyBridgeCustomEndpoint(nextSettings.customEndpoint);
       if (nextSettings.transportMode !== prevTransport) {
         await applyBridgeTransportSwitch(nextSettings.transportMode);
@@ -885,6 +977,54 @@ function bindEvents() {
     await applyBridgeTransportSwitch(mode);
   });
 
+  if (el.applyEndpointBtn) {
+    el.applyEndpointBtn.addEventListener('click', async () => {
+      if (endpointAutoSaveTimer) {
+        clearTimeout(endpointAutoSaveTimer);
+        endpointAutoSaveTimer = null;
+      }
+      await saveAndApplyCustomEndpoint();
+    });
+  }
+
+  if (el.customEndpointInput) {
+    el.customEndpointInput.addEventListener('keydown', async (evt) => {
+      if (evt.key === 'Enter') {
+        evt.preventDefault();
+        if (endpointAutoSaveTimer) {
+          clearTimeout(endpointAutoSaveTimer);
+          endpointAutoSaveTimer = null;
+        }
+        await saveAndApplyCustomEndpoint();
+      }
+    });
+
+    el.customEndpointInput.addEventListener('input', () => {
+      if (endpointAutoSaveTimer) clearTimeout(endpointAutoSaveTimer);
+      const cleaned = normalizeCustomEndpointInput(el.customEndpointInput.value);
+      if (cleaned && isValidCustomEndpoint(cleaned) && cleaned !== (currentState?.customEndpoint || '')) {
+        endpointAutoSaveTimer = setTimeout(() => {
+          endpointAutoSaveTimer = null;
+          const latest = normalizeCustomEndpointInput(el.customEndpointInput.value);
+          if (latest && isValidCustomEndpoint(latest) && latest !== (currentState?.customEndpoint || '')) {
+            saveAndApplyCustomEndpoint();
+          }
+        }, 650);
+      }
+    });
+
+    el.customEndpointInput.addEventListener('blur', () => {
+      if (endpointAutoSaveTimer) {
+        clearTimeout(endpointAutoSaveTimer);
+        endpointAutoSaveTimer = null;
+      }
+      const cleaned = normalizeCustomEndpointInput(el.customEndpointInput.value);
+      if (isValidCustomEndpoint(cleaned) && cleaned !== (currentState?.customEndpoint || '')) {
+        saveAndApplyCustomEndpoint();
+      }
+    });
+  }
+
   el.saveSettingsBtn.addEventListener('click', async () => {
     await saveAllSettings('Настройки сохранены');
   });
@@ -993,6 +1133,33 @@ async function init() {
 
 window.addEventListener('pagehide', () => {
   if (pollTimer) clearInterval(pollTimer);
+  if (endpointAutoSaveTimer) {
+    clearTimeout(endpointAutoSaveTimer);
+    endpointAutoSaveTimer = null;
+  }
+  if (el.customEndpointInput && currentState) {
+    const cleaned = normalizeCustomEndpointInput(el.customEndpointInput.value);
+    if (isValidCustomEndpoint(cleaned) && cleaned !== (currentState.customEndpoint || '')) {
+      try {
+        extApi?.runtime?.sendMessage?.({
+          type: 'UPDATE_SETTINGS',
+          settings: { customEndpoint: cleaned },
+        });
+      } catch {
+        // ignore pagehide messaging errors
+      }
+      try {
+        fetch(`${getApiBase()}/api/endpoint`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ endpoint: cleaned }),
+          keepalive: true,
+        }).catch(() => {});
+      } catch {
+        // ignore pagehide fetch errors
+      }
+    }
+  }
 });
 
 init();
