@@ -523,6 +523,11 @@ async function handleMessage(message) {
       if (typeof message.settings?.customEndpoint === 'string') {
         allowed.customEndpoint = message.settings.customEndpoint.trim();
       }
+      if (Array.isArray(message.settings?.customEndpoints)) {
+        allowed.customEndpoints = Array.from(
+          new Set(message.settings.customEndpoints.map((x) => String(x || '').trim()).filter(Boolean))
+        ).slice(0, 10);
+      }
       if (typeof message.settings?.torFriendlyPassthrough === 'boolean') {
         allowed.torFriendlyPassthrough = message.settings.torFriendlyPassthrough;
       }

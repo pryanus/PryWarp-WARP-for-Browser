@@ -16,6 +16,7 @@ export const DEFAULT_STATE = Object.freeze({
   apiPort: 10881,
   transportMode: 'auto', // "auto" | "awg" | "http2" | "quic"
   customEndpoint: '',
+  customEndpoints: [],
   torFriendlyPassthrough: false,
   githubUrl: 'https://github.com/pryanus/PryWarp-WARP-for-Browser',
   autoUpdateCheck: false,
@@ -42,10 +43,19 @@ export async function loadState() {
   if (!stored || typeof stored !== 'object') {
     return { ...DEFAULT_STATE };
   }
+  const activeEp = typeof stored.customEndpoint === 'string' ? stored.customEndpoint.trim() : '';
+  const epList = Array.isArray(stored.customEndpoints)
+    ? Array.from(new Set(stored.customEndpoints.map((x) => String(x || '').trim()).filter(Boolean))).slice(0, 10)
+    : [];
+  if (activeEp && !epList.includes(activeEp) && epList.length < 10) {
+    epList.unshift(activeEp);
+  }
   return {
     ...DEFAULT_STATE,
     ...stored,
     youtubeEnabled: false,
+    customEndpoint: activeEp,
+    customEndpoints: epList,
     customRules: Array.isArray(stored.customRules) ? stored.customRules : [],
   };
 }

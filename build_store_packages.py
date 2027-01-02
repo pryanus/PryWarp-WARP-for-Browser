@@ -35,7 +35,8 @@ HTML_REPLACEMENTS = [
     ('placeholder="Домен, например twitch.tv"', 'placeholder="Домен, например example.com"'),
     ('aria-label="Домен для обхода"', 'aria-label="Домен для маршрутизации"'),
     ('<h2 class="section-title">Туннель Cloudflare WARP</h2>', '<h2 class="section-title">Локальный прокси-мост</h2>'),
-    ('Свой эндпоинт WARP (необязательно)', 'Свой эндпоинт прокси (необязательно)'),
+    ('Свои эндпоинты WARP (необязательно)', 'Свои эндпоинты прокси (необязательно)'),
+    ('aria-label="Выбор эндпоинта WARP"', 'aria-label="Выбор эндпоинта прокси"'),
     ("PryWarp — WARP for Browser · v", "PryWarp — Local Proxy Router · v"),
     # Hide GitHub self-updater tab in store builds (stores manage updates themselves)
     ('<button id="tabUpdates" class="tab-pill" type="button" role="tab" aria-selected="false" aria-controls="panelUpdates">',
